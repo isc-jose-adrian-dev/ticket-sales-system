@@ -1,0 +1,122 @@
+# Spec Técnico - Sistema de Reservas y Venta de Boletos (Portafolio)
+
+*Fecha: 2026-12-02*
+
+## Resumen y objetivo
+
+Sistema de reservas y venta de boletos para eventos, construido como proyecto central de portafolio técnico para búsqueda de empleo como desarrollador backend senior. El objetivo es demostrar, con código y despliegue reales, dominio práctico de conceptos que la experiencia previa no cubrió en producción: concurrencia real, mensajería asíncrona, cache, resiliencia, CI/CD y despliegue en la nube.
+
+El alcance es deliberadamente acotado: no busca ser un producto de ticketing completo, sino demostrar que quien lo construyó toma decisiones de arquitectura justificadas y las ejecuta de principio a fin, desde el diseño hasta el despliegue.
+
+## Usuarios y actores
+
+| Actor | Descripción | Rol en Keycloak |
+| --- | --- | --- |
+| Organizador | Publica eventos y define los boletos disponibles | organizer |
+| Comprador | Busca eventos y reserva/compra boletos | buyer |
+
+## Alcance
+
+Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador senior entra, lo demás queda fuera.
+
+### Incluye
+
+- Un solo proyecto cohesivo (no varios pequeños)
+- Catálogo de eventos con disponibilidad de boletos, expuesto con cache
+- Reserva con control de concurrencia real (evitar sobreventa)
+- Hold temporal con expiración automática
+- Confirmación asíncrona vía RabbitMQ, con idempotencia
+- Notificación simple tras confirmación
+- Dos roles (organizador, comprador) resueltos vía Keycloak, sin RBAC propio
+- Documentación de nivel senior: README, diagrama de arquitectura, ADRs
+- TDD en la lógica core
+- CI mínimo funcional (GitHub Actions)
+- Despliegue visible (Render + Neon + CloudAMQP + Upstash)
+
+### No incluye
+
+- Login/autenticación propia (se usa Keycloak)
+- Interfaz de usuario final (solo API documentada con Swagger/OpenAPI)
+- Integración real con pasarelas de pago (se simula el resultado)
+- Roles y permisos granulares o panel de administración
+- Microservicios o Kubernetes
+- Reembolsos, reportes, analítica, multi-moneda/idioma
+
+## Requisitos funcionales
+
+| ID | Requisito |
+| --- | --- |
+| RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio |
+| RF-02 | El comprador puede consultar eventos disponibles y su disponibilidad de boletos |
+| RF-03 | El comprador puede solicitar la reserva de uno o más boletos |
+| RF-04 | El sistema crea un hold temporal sobre los boletos solicitados, bloqueando su disponibilidad para otros compradores |
+| RF-05 | El hold expira automáticamente si no se confirma el pago dentro de 10 minutos, liberando el boleto |
+| RF-06 | La confirmación de pago se procesa de forma asíncrona vía cola de mensajes |
+| RF-07 | Un evento de confirmación duplicado no debe generar una venta duplicada (idempotencia) |
+| RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
+
+## Requisitos no funcionales
+
+| Categoría | Requisito | Criterio medible |
+| --- | --- | --- |
+| Concurrencia | Dos solicitudes simultáneas por el mismo boleto no deben poder reservarlo ambas | 0 sobreventas en prueba de concurrencia con N hilos simultáneos |
+| Resiliencia | El sistema debe tolerar mensajes de confirmación duplicados | Reintento de un mismo evento no genera doble venta |
+| Rendimiento | El endpoint de disponibilidad debe responder con baja latencia bajo carga | p95 < 300 ms en prueba de carga documentada (k6) |
+| Observabilidad | Los eventos clave del flujo deben quedar registrados | Logs estructurados por cada hold, confirmación y expiración |
+| Seguridad | Los endpoints deben exigir un rol válido | Acceso denegado (403) sin token o rol correcto |
+
+## Arquitectura y stack técnico
+
+La API (Spring Boot, monolito modular) corre en Render y se apoya en tres servicios administrados y gratuitos (Neon para PostgreSQL, Upstash para Redis, CloudAMQP para RabbitMQ) más Keycloak para autenticación y roles. Todo empaquetado con Docker.
+
+```mermaid
+flowchart TD
+    Cliente["Cliente (Swagger UI)"] --> API["API Spring Boot<br/>(monolito modular)"]
+    API --> PG[("PostgreSQL<br/>Neon")]
+    API --> Redis[("Redis<br/>Upstash")]
+    API --> MQ[("RabbitMQ<br/>CloudAMQP")]
+    API --> KC["Keycloak<br/>roles y auth"]
+```
+
+## Modelo de datos (alto nivel)
+
+| Entidad | Atributos clave | Relación |
+| --- | --- | --- |
+| Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
+| Boleto | id, evento_id, estado (disponible / hold / vendido) | Pertenece a un evento |
+| Reserva (Hold) | id, boleto_id, comprador_id, expira_en | Pertenece a un boleto |
+| Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
+
+## Flujos principales
+
+Si el pago se confirma antes de que expire el hold, el evento se publica en RabbitMQ y la venta queda registrada. Si no, el hold expira y el boleto vuelve a estar disponible automáticamente, sin intervención manual.
+
+```mermaid
+flowchart LR
+    A["Solicita reserva"] --> B["Crea hold temporal"]
+    B --> C{"¿Pago a tiempo?"}
+    C -->|sí| D["Publica evento en RabbitMQ"]
+    D --> E["Vende el boleto"]
+    C -->|no| F["Libera el boleto"]
+```
+
+## Criterios de aceptación
+
+| Funcionalidad | Criterio de aceptación |
+| --- | --- |
+| Reserva con hold | Dado un boleto disponible, cuando el comprador lo solicita, entonces el boleto pasa a estado "hold" y no puede ser reservado por otro comprador |
+| Expiración de hold | Dado un hold sin confirmar, cuando pasan 10 minutos, entonces el boleto vuelve a estado "disponible" automáticamente |
+| Confirmación idempotente | Dado un evento de pago confirmado recibido dos veces, cuando se procesa el segundo, entonces no se genera una segunda venta |
+| Concurrencia | Dadas dos solicitudes simultáneas por el último boleto disponible, cuando ambas llegan al mismo tiempo, entonces solo una obtiene el hold |
+
+## Infraestructura y despliegue
+
+Para desarrollo local, un `docker-compose.yml` levanta PostgreSQL, Redis y RabbitMQ en contenedores (perfil `local`), evitando depender de las cuentas cloud durante el día a día. El esquema de base de datos se gestiona con migraciones versionadas (Flyway), nunca por generación automática del ORM (`ddl-auto`). Los endpoints quedan documentados de forma interactiva con OpenAPI/Swagger.
+
+Pipeline de CI/CD, en orden:
+
+1. El desarrollador crea una rama y abre un Pull Request
+2. GitHub Actions ejecuta build y pruebas automáticamente
+3. Si todo pasa, el PR puede integrarse a main (la rama `main` exige que el check de CI pase antes de permitir el merge)
+4. El merge a main dispara el despliegue a Render (API)
+5. La API en Render se conecta a Neon (PostgreSQL), Upstash (Redis) y CloudAMQP (RabbitMQ), configurados por variables de entorno
