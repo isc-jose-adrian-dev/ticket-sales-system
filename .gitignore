@@ -1,0 +1,75 @@
+# Variables de entorno y secretos: solo se versiona .env.example
+.env
+.env.*
+*.env
+!.env.example
+
+# Claves y certificados
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Overrides locales
+application-secrets.properties
+application-secrets.yml
+application-secrets.yaml
+docker-compose.override.yml
+
+# Build: Maven
+/target/
+
+# Build: Gradle
+/.gradle/
+/build/
+
+# Java
+*.class
+*.hprof
+hs_err_pid*
+replay_pid*
+
+# Logs
+*.log
+/logs/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+/out/
+
+# Eclipse / Spring Tool Suite
+.classpath
+.project
+.settings/
+.factorypath
+.apt_generated
+.springBeans
+.sts4-cache
+/bin/
+
+# NetBeans
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+# VS Code
+.vscode/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Datos locales de contenedores
+/docker-data/
+
+# Configuración local de Claude Code
+.claude/settings.local.json
+CLAUDE.local.md
