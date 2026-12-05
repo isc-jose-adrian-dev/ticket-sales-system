@@ -1,6 +1,6 @@
 # Spec Técnico - Sistema de Reservas y Venta de Boletos (Portafolio)
 
-*Fecha: 2026-12-02*
+*Fecha: 2026-12-02 · Última actualización: 2026-12-04*
 
 ## Resumen y objetivo
 
@@ -50,9 +50,10 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | RF-02 | El comprador puede consultar eventos disponibles y su disponibilidad de boletos |
 | RF-03 | El comprador puede solicitar la reserva de uno o más boletos |
 | RF-04 | El sistema crea un hold temporal sobre los boletos solicitados, bloqueando su disponibilidad para otros compradores |
-| RF-05 | El hold expira automáticamente si no se confirma el pago dentro de 10 minutos, liberando el boleto |
-| RF-06 | La confirmación de pago se procesa de forma asíncrona vía cola de mensajes |
-| RF-07 | Un evento de confirmación duplicado no debe generar una venta duplicada (idempotencia) |
+| RF-05 | El hold expira automáticamente si no se solicita el pago dentro de 10 minutos (según el reloj del servidor), liberando el boleto |
+| RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes |
+| RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
+| RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso" |
 | RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
 
 ## Requisitos no funcionales
@@ -60,7 +61,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | Categoría | Requisito | Criterio medible |
 | --- | --- | --- |
 | Concurrencia | Dos solicitudes simultáneas por el mismo boleto no deben poder reservarlo ambas | 0 sobreventas en prueba de concurrencia con N hilos simultáneos |
-| Resiliencia | El sistema debe tolerar mensajes de confirmación duplicados | Reintento de un mismo evento no genera doble venta |
+| Resiliencia | El sistema debe tolerar mensajes de pago duplicados o reentregados | Reintento de un mismo mensaje no genera doble cobro ni doble venta |
 | Rendimiento | El endpoint de disponibilidad debe responder con baja latencia bajo carga | p95 < 300 ms en prueba de carga documentada (k6) |
 | Observabilidad | Los eventos clave del flujo deben quedar registrados | Logs estructurados por cada hold, confirmación y expiración |
 | Seguridad | Los endpoints deben exigir un rol válido | Acceso denegado (403) sin token o rol correcto |
@@ -83,30 +84,36 @@ flowchart TD
 | Entidad | Atributos clave | Relación |
 | --- | --- | --- |
 | Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
-| Boleto | id, evento_id, estado (disponible / hold / vendido) | Pertenece a un evento |
-| Reserva (Hold) | id, boleto_id, comprador_id, expira_en | Pertenece a un boleto |
+| Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido) | Pertenece a un evento |
+| Reserva (Hold) | id, boleto_id, comprador_id, expira_en, pago_solicitado_en, clave_idempotencia | Pertenece a un boleto |
 | Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
 
 ## Flujos principales
 
-Si el pago se confirma antes de que expire el hold, el evento se publica en RabbitMQ y la venta queda registrada. Si no, el hold expira y el boleto vuelve a estar disponible automáticamente, sin intervención manual.
+Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `en_pago` y se publica un mensaje "pago solicitado" en RabbitMQ. Un consumidor de la aplicación llama al proveedor de pagos (simulado) y registra el resultado. Cuenta el momento en que el servidor acepta la solicitud, no el momento en que se procesa.
 
 ```mermaid
-flowchart LR
-    A["Solicita reserva"] --> B["Crea hold temporal"]
-    B --> C{"¿Pago a tiempo?"}
-    C -->|sí| D["Publica evento en RabbitMQ"]
-    D --> E["Vende el boleto"]
-    C -->|no| F["Libera el boleto"]
+stateDiagram-v2
+    disponible --> hold: reserva
+    hold --> disponible: pasan 10 min sin solicitar pago
+    hold --> en_pago: solicita pago a tiempo
+    en_pago --> vendido: pago exitoso
+    en_pago --> disponible: pago rechazado o 5 min sin respuesta
 ```
+
+### Idempotencia del pago
+
+La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago, se guarda antes de publicar el mensaje y se envía al proveedor en cada intento. Ante un reintento, el proveedor devuelve el resultado original sin volver a cobrar, y la aplicación no registra una segunda venta.
 
 ## Criterios de aceptación
 
 | Funcionalidad | Criterio de aceptación |
 | --- | --- |
 | Reserva con hold | Dado un boleto disponible, cuando el comprador lo solicita, entonces el boleto pasa a estado "hold" y no puede ser reservado por otro comprador |
-| Expiración de hold | Dado un hold sin confirmar, cuando pasan 10 minutos, entonces el boleto vuelve a estado "disponible" automáticamente |
-| Confirmación idempotente | Dado un evento de pago confirmado recibido dos veces, cuando se procesa el segundo, entonces no se genera una segunda venta |
+| Expiración de hold | Dado un hold sin solicitud de pago, cuando pasan 10 minutos, entonces el boleto vuelve a estado "disponible" automáticamente |
+| Pago a tiempo | Dada una solicitud de pago aceptada antes de que expire el hold, cuando pasa el minuto 10, entonces el boleto sigue en "en_pago" y no puede ser reservado por otro comprador |
+| Pago sin respuesta | Dado un boleto en "en_pago", cuando pasan 5 minutos sin respuesta del proveedor, entonces vuelve a "disponible" |
+| Pago idempotente | Dado un mensaje de pago recibido dos veces, cuando se procesa el segundo, entonces no se genera un segundo cobro ni una segunda venta |
 | Concurrencia | Dadas dos solicitudes simultáneas por el último boleto disponible, cuando ambas llegan al mismo tiempo, entonces solo una obtiene el hold |
 
 ## Infraestructura y despliegue
