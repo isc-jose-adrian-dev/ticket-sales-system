@@ -41,6 +41,8 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 - Roles y permisos granulares o panel de administración
 - Microservicios o Kubernetes
 - Reembolsos, reportes, analítica, multi-moneda/idioma
+- Butacas numeradas o selección de asiento (la admisión es general)
+- Cancelación de reservas por el comprador (el hold se libera al expirar)
 
 ## Requisitos funcionales
 
@@ -48,8 +50,8 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | --- | --- |
 | RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio |
 | RF-02 | El comprador puede consultar eventos disponibles y su disponibilidad de boletos |
-| RF-03 | El comprador puede solicitar la reserva de uno o más boletos |
-| RF-04 | El sistema crea un hold temporal sobre los boletos solicitados, bloqueando su disponibilidad para otros compradores |
+| RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad |
+| RF-04 | El sistema crea una reserva con un hold temporal sobre los boletos, que dejan de estar disponibles para otros compradores. Es todo o nada: si no hay suficientes, no se aparta ninguno y la respuesta indica cuántos quedan |
 | RF-05 | El hold expira automáticamente si no se solicita el pago dentro de 10 minutos (según el reloj del servidor), liberando el boleto |
 | RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes |
 | RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
@@ -92,8 +94,8 @@ flowchart TD
 | Entidad | Atributos clave | Relación |
 | --- | --- | --- |
 | Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
-| Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido) | Pertenece a un evento |
-| Reserva (Hold) | id, boleto_id, comprador_id, expira_en, pago_solicitado_en, clave_idempotencia | Pertenece a un boleto |
+| Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido), sin número de butaca | Pertenece a un evento |
+| Reserva (Hold) | id, comprador_id, cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
 | Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
 
 ## Flujos principales
@@ -126,6 +128,7 @@ La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago,
 | Pago a tiempo | Dada una solicitud de pago aceptada antes de que expire el hold, cuando pasa el minuto 10, entonces el boleto sigue en "en_pago" y no puede ser reservado por otro comprador |
 | Pago sin respuesta | Dado un boleto en "en_pago", cuando pasan 5 minutos sin respuesta del proveedor, entonces vuelve a "disponible" |
 | Pago idempotente | Dado un mensaje de pago recibido dos veces, cuando se procesa el segundo, entonces no se genera un segundo cobro ni una segunda venta |
+| Reserva todo o nada | Dados 2 boletos disponibles, cuando un comprador solicita 3, entonces no se aparta ninguno y la respuesta indica que quedan 2 |
 | Concurrencia | Dadas dos solicitudes simultáneas por el último boleto disponible, cuando ambas llegan al mismo tiempo, entonces solo una obtiene el hold |
 
 ## Infraestructura y despliegue
