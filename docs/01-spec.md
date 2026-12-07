@@ -56,6 +56,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes |
 | RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
 | RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso" |
+| RF-10 | El comprador puede consultar el estado de su reserva y el resultado del pago |
 | RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
 
 ## Requisitos no funcionales
@@ -66,7 +67,8 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | Resiliencia | El sistema debe tolerar mensajes de pago duplicados o reentregados | Reintento de un mismo mensaje no genera doble cobro ni doble venta |
 | Rendimiento | El endpoint de disponibilidad debe responder con baja latencia bajo carga | p95 < 300 ms en prueba de carga documentada (k6) con 1 evento, 500 boletos y 100 usuarios concurrentes, con el servicio ya activo |
 | Observabilidad | Los eventos clave del flujo deben quedar registrados | Logs estructurados por cada hold, confirmación y expiración |
-| Seguridad | Los endpoints deben exigir un rol válido | 401 sin token válido; 403 con token válido sin el rol requerido |
+| Seguridad | Salvo la consulta de eventos, que es pública, los endpoints exigen un rol válido | 401 sin token válido; 403 con token válido sin el rol requerido; 404 ante una reserva ajena (se registra en logs) |
+| Protección contra abuso | Limitar la frecuencia de peticiones para no agotar las cuotas gratuitas | 429 con cabecera `Retry-After` al superar 60 peticiones por minuto por IP en la consulta pública, o 30 por minuto por usuario en los endpoints autenticados; límites configurables por variable de entorno |
 | Consistencia de la expiración | La disponibilidad no debe depender de que la tarea de expiración se haya ejecutado | Un boleto con hold vencido se muestra disponible y puede reservarse aunque la tarea no haya corrido |
 
 ## Arquitectura y stack técnico
@@ -89,13 +91,27 @@ flowchart TD
 - La demo publica usuarios de prueba `buyer` y `organizer`, sin permisos de administración.
 - El plan gratuito de Render suspende el servicio tras 15 minutos sin tráfico y tarda alrededor de un minuto en despertar; el README debe advertirlo.
 
+## Interfaz de la API
+
+| Endpoint | Acceso | Respuestas principales |
+| --- | --- | --- |
+| `POST /eventos` | `organizer` | 201 |
+| `GET /eventos` | Público | 200 |
+| `POST /reservas` | `buyer` | 201; 409 si no alcanzan los boletos |
+| `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
+
+- La identidad del comprador se toma del token, nunca del cuerpo de la petición. `POST /reservas` recibe solo `eventoId` y `cantidad`.
+- El pago es asíncrono: responde 202 con la ubicación de la reserva y el cliente consulta `GET /reservas/{id}` para conocer el resultado.
+- Todos los endpoints pueden responder 429 al superar el límite de frecuencia. El límite reduce el abuso, pero no protege de un ataque distribuido (DDoS).
+
 ## Modelo de datos (alto nivel)
 
 | Entidad | Atributos clave | Relación |
 | --- | --- | --- |
 | Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
 | Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido), sin número de butaca | Pertenece a un evento |
-| Reserva (Hold) | id, comprador_id, cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
+| Reserva (Hold) | id, comprador_id, estado (activa / en_pago / pagada / rechazada / expirada / requiere_reembolso), cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
 | Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
 
 ## Flujos principales
