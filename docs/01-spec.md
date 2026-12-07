@@ -1,6 +1,6 @@
 # Spec Técnico - Sistema de Reservas y Venta de Boletos (Portafolio)
 
-*Fecha: 2026-12-02 · Última actualización: 2026-12-04*
+*Fecha: 2026-12-02 · Última actualización: 2026-12-07*
 
 ## Resumen y objetivo
 
@@ -62,9 +62,10 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | --- | --- | --- |
 | Concurrencia | Dos solicitudes simultáneas por el mismo boleto no deben poder reservarlo ambas | 0 sobreventas en prueba de concurrencia con N hilos simultáneos |
 | Resiliencia | El sistema debe tolerar mensajes de pago duplicados o reentregados | Reintento de un mismo mensaje no genera doble cobro ni doble venta |
-| Rendimiento | El endpoint de disponibilidad debe responder con baja latencia bajo carga | p95 < 300 ms en prueba de carga documentada (k6) |
+| Rendimiento | El endpoint de disponibilidad debe responder con baja latencia bajo carga | p95 < 300 ms en prueba de carga documentada (k6) con 1 evento, 500 boletos y 100 usuarios concurrentes, con el servicio ya activo |
 | Observabilidad | Los eventos clave del flujo deben quedar registrados | Logs estructurados por cada hold, confirmación y expiración |
-| Seguridad | Los endpoints deben exigir un rol válido | Acceso denegado (403) sin token o rol correcto |
+| Seguridad | Los endpoints deben exigir un rol válido | 401 sin token válido; 403 con token válido sin el rol requerido |
+| Consistencia de la expiración | La disponibilidad no debe depender de que la tarea de expiración se haya ejecutado | Un boleto con hold vencido se muestra disponible y puede reservarse aunque la tarea no haya corrido |
 
 ## Arquitectura y stack técnico
 
@@ -78,6 +79,13 @@ flowchart TD
     API --> MQ[("RabbitMQ<br/>CloudAMQP")]
     API --> KC["Keycloak<br/>roles y auth"]
 ```
+
+### Autenticación y demo pública
+
+- Keycloak corre en Docker en local y en Cloud-IAM (plan Freemium) en la nube, sujeto a revisar sus términos antes de registrarse.
+- El plan Freemium no incluye respaldos ni exportación del realm: la configuración del realm usada en local se guarda en el repositorio.
+- La demo publica usuarios de prueba `buyer` y `organizer`, sin permisos de administración.
+- El plan gratuito de Render suspende el servicio tras 15 minutos sin tráfico y tarda alrededor de un minuto en despertar; el README debe advertirlo.
 
 ## Modelo de datos (alto nivel)
 
@@ -100,6 +108,10 @@ stateDiagram-v2
     en_pago --> vendido: pago exitoso
     en_pago --> disponible: pago rechazado o 5 min sin respuesta
 ```
+
+### Expiración de reservas
+
+La fuente de verdad es la fecha límite guardada en la reserva, no la ejecución de una tarea programada. La consulta de disponibilidad cuenta como disponibles los boletos en `hold` vencido, sin modificarlos. La operación de reserva puede tomarlos de forma atómica. La tarea programada solo pone al día los estados. El mismo principio aplica al límite de 5 minutos de `en_pago`.
 
 ### Idempotencia del pago
 
