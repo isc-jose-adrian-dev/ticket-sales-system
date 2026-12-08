@@ -117,7 +117,7 @@ flowchart TD
 
 ## Flujos principales
 
-Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `en_pago` y se publica un mensaje "pago solicitado" en RabbitMQ. Un consumidor de la aplicación llama al proveedor de pagos (simulado) y registra el resultado. Cuenta el momento en que el servidor acepta la solicitud, no el momento en que se procesa.
+Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `en_pago` y se registra un mensaje "pago solicitado" que se publica en RabbitMQ. Un consumidor de la aplicación llama al proveedor de pagos (simulado) y registra el resultado. Cuenta el momento en que el servidor acepta la solicitud, no el momento en que se procesa.
 
 ```mermaid
 stateDiagram-v2
@@ -141,6 +141,13 @@ La fuente de verdad es la fecha límite guardada en la reserva, no la ejecución
 ### Idempotencia del pago
 
 La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago, se guarda antes de publicar el mensaje y se envía al proveedor en cada intento. Ante un reintento, el proveedor devuelve el resultado original sin volver a cobrar, y la aplicación no registra una segunda venta.
+
+### Entrega de mensajes
+
+- Transactional Outbox: el cambio a `en_pago` y el mensaje pendiente se guardan en la misma transacción. Un publicador periódico lo envía a RabbitMQ y lo marca como publicado solo tras la confirmación del broker.
+- La entrega es "al menos una vez": puede haber duplicados y la clave de idempotencia los cubre.
+- Antes de cobrar, el consumidor comprueba que la reserva siga en `en_pago` y dentro de sus 5 minutos. Si no, no cobra; consulta al proveedor por la clave y, si ya hubo un cobro, marca `requiere_reembolso`.
+- Los fallos temporales se reintentan con pausa creciente, hasta 3 intentos, y después pasan a una Dead Letter Queue. Los mensajes mal formados van directo a ella.
 
 ## Criterios de aceptación
 
