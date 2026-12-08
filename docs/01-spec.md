@@ -156,6 +156,11 @@ La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago,
 - Si Redis no responde (con un tiempo de espera corto), `GET /eventos` responde desde PostgreSQL.
 - Las reservas deciden siempre contra PostgreSQL. Si falla la invalidación, la operación se considera exitosa y el error se registra en el log.
 
+### Límite de peticiones
+
+- El contador vive en la memoria de la aplicación, porque la demo corre en una sola instancia y así no consume cuota de Redis.
+- Limitación aceptada: se pierde al reiniciar o suspenderse el servicio, y con varias instancias cada una contaría por separado (habría que moverlo a Redis).
+
 ## Criterios de aceptación
 
 | Funcionalidad | Criterio de aceptación |
