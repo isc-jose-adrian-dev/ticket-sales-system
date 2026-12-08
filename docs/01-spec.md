@@ -149,6 +149,13 @@ La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago,
 - Antes de cobrar, el consumidor comprueba que la reserva siga en `en_pago` y dentro de sus 5 minutos. Si no, no cobra; consulta al proveedor por la clave y, si ya hubo un cobro, marca `requiere_reembolso`.
 - Los fallos temporales se reintentan con pausa creciente, hasta 3 intentos, y después pasan a una Dead Letter Queue. Los mensajes mal formados van directo a ella.
 
+### Cache de disponibilidad
+
+- Patrón cache-aside en Redis para `GET /eventos`, con TTL de 30 segundos (configurable).
+- Se invalida después del commit cuando cambia la disponibilidad. El vencimiento de un hold no invalida nada: el TTL limita ese atraso.
+- Si Redis no responde (con un tiempo de espera corto), `GET /eventos` responde desde PostgreSQL.
+- Las reservas deciden siempre contra PostgreSQL. Si falla la invalidación, la operación se considera exitosa y el error se registra en el log.
+
 ## Criterios de aceptación
 
 | Funcionalidad | Criterio de aceptación |
