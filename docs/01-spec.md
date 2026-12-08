@@ -1,6 +1,6 @@
 # Spec Técnico - Sistema de Reservas y Venta de Boletos (Portafolio)
 
-*Fecha: 2026-12-02 · Última actualización: 2026-12-07*
+*Fecha: 2026-12-02 · Última actualización: 2026-12-08*
 
 ## Resumen y objetivo
 
@@ -25,13 +25,13 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 - Catálogo de eventos con disponibilidad de boletos, expuesto con cache
 - Reserva con control de concurrencia real (evitar sobreventa)
 - Hold temporal con expiración automática
-- Confirmación asíncrona vía RabbitMQ, con idempotencia
+- Procesamiento asíncrono del pago vía RabbitMQ, con idempotencia
 - Notificación simple tras confirmación
 - Dos roles (organizador, comprador) resueltos vía Keycloak, sin RBAC propio
 - Documentación de nivel senior: README, diagrama de arquitectura, ADRs
 - TDD en la lógica core
 - CI mínimo funcional (GitHub Actions)
-- Despliegue visible (Render + Neon + CloudAMQP + Upstash)
+- Despliegue visible (Render + Neon + CloudAMQP + Upstash + Keycloak en Cloud-IAM)
 
 ### No incluye
 
@@ -48,17 +48,17 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 
 | ID | Requisito |
 | --- | --- |
-| RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio |
-| RF-02 | El comprador puede consultar eventos disponibles y su disponibilidad de boletos |
+| RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio; al crearlo se generan, en la misma transacción, tantos boletos como su capacidad |
+| RF-02 | Cualquier visitante, sin autenticarse, puede consultar eventos disponibles y su disponibilidad de boletos |
 | RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad (de 1 a 3 por reserva) |
 | RF-04 | El sistema crea una reserva con un hold temporal sobre los boletos, que dejan de estar disponibles para otros compradores. Es todo o nada: si no hay suficientes, no se aparta ninguno y la respuesta indica cuántos quedan |
 | RF-05 | El hold expira automáticamente si no se solicita el pago dentro de 10 minutos (según el reloj del servidor), liberando el boleto |
 | RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes |
 | RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
+| RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
 | RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso" |
 | RF-10 | El comprador puede consultar el estado de su reserva y el resultado del pago |
 | RF-11 | Un comprador solo puede tener una reserva en curso (`activa` sin vencer o `en_pago`) por evento |
-| RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
 
 ## Requisitos no funcionales
 
@@ -78,12 +78,19 @@ La API (Spring Boot, monolito modular) corre en Render y se apoya en tres servic
 
 ```mermaid
 flowchart TD
-    Cliente["Cliente (Swagger UI)"] --> API["API Spring Boot<br/>(monolito modular)"]
+    Cliente["Cliente (Swagger UI)"] -->|login| KC["Keycloak<br/>Cloud-IAM"]
+    Cliente --> API["API Spring Boot<br/>(monolito modular)"]
     API --> PG[("PostgreSQL<br/>Neon")]
     API --> Redis[("Redis<br/>Upstash")]
-    API --> MQ[("RabbitMQ<br/>CloudAMQP")]
-    API --> KC["Keycloak<br/>roles y auth"]
+    Pub["Publicador del outbox"] --> PG
+    Pub --> MQ[("RabbitMQ<br/>CloudAMQP")]
+    MQ --> Cons["Consumidor de pagos"]
+    Cons --> PG
+    Cons --> Prov["Proveedor de pagos<br/>(simulado)"]
+    Exp["Tarea de expiración"] --> PG
 ```
+
+El publicador, el consumidor y la tarea de expiración son parte de la misma aplicación; se muestran aparte porque se ejecutan por su cuenta.
 
 ### Autenticación y demo pública
 
@@ -114,6 +121,7 @@ flowchart TD
 | Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido), sin número de butaca | Pertenece a un evento |
 | Reserva (Hold) | id, comprador_id, evento_id, estado (activa / en_pago / pagada / rechazada / expirada / requiere_reembolso), cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
 | Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
+| Mensaje outbox | id, reserva_id, contenido, publicado_en | Pertenece a una reserva; se guarda en la misma transacción que el cambio a `en_pago` |
 
 ## Flujos principales
 
@@ -183,4 +191,4 @@ Pipeline de CI/CD, en orden:
 2. GitHub Actions ejecuta build y pruebas automáticamente
 3. Si todo pasa, el PR puede integrarse a main (la rama `main` exige que el check de CI pase antes de permitir el merge)
 4. El merge a main dispara el despliegue a Render (API)
-5. La API en Render se conecta a Neon (PostgreSQL), Upstash (Redis) y CloudAMQP (RabbitMQ), configurados por variables de entorno
+5. La API en Render se conecta a Neon (PostgreSQL), Upstash (Redis) y CloudAMQP (RabbitMQ), y valida los tokens de Keycloak (Cloud-IAM), todo configurado por variables de entorno
