@@ -50,13 +50,14 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | --- | --- |
 | RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio |
 | RF-02 | El comprador puede consultar eventos disponibles y su disponibilidad de boletos |
-| RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad |
+| RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad (de 1 a 3 por reserva) |
 | RF-04 | El sistema crea una reserva con un hold temporal sobre los boletos, que dejan de estar disponibles para otros compradores. Es todo o nada: si no hay suficientes, no se aparta ninguno y la respuesta indica cuántos quedan |
 | RF-05 | El hold expira automáticamente si no se solicita el pago dentro de 10 minutos (según el reloj del servidor), liberando el boleto |
 | RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes |
 | RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
 | RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso" |
 | RF-10 | El comprador puede consultar el estado de su reserva y el resultado del pago |
+| RF-11 | Un comprador solo puede tener una reserva en curso (`activa` sin vencer o `en_pago`) por evento |
 | RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
 
 ## Requisitos no funcionales
@@ -88,7 +89,7 @@ flowchart TD
 
 - Keycloak corre en Docker en local y en Cloud-IAM (plan Freemium) en la nube, sujeto a revisar sus términos antes de registrarse.
 - El plan Freemium no incluye respaldos ni exportación del realm: la configuración del realm usada en local se guarda en el repositorio.
-- La demo publica usuarios de prueba `buyer` y `organizer`, sin permisos de administración.
+- La demo publica varios usuarios de prueba `buyer` y uno `organizer`, sin permisos de administración.
 - El plan gratuito de Render suspende el servicio tras 15 minutos sin tráfico y tarda alrededor de un minuto en despertar; el README debe advertirlo.
 
 ## Interfaz de la API
@@ -97,7 +98,7 @@ flowchart TD
 | --- | --- | --- |
 | `POST /eventos` | `organizer` | 201 |
 | `GET /eventos` | Público | 200 |
-| `POST /reservas` | `buyer` | 201; 409 si no alcanzan los boletos |
+| `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
 | `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
 
@@ -111,7 +112,7 @@ flowchart TD
 | --- | --- | --- |
 | Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
 | Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido), sin número de butaca | Pertenece a un evento |
-| Reserva (Hold) | id, comprador_id, estado (activa / en_pago / pagada / rechazada / expirada / requiere_reembolso), cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
+| Reserva (Hold) | id, comprador_id, evento_id, estado (activa / en_pago / pagada / rechazada / expirada / requiere_reembolso), cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
 | Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
 
 ## Flujos principales
@@ -130,6 +131,12 @@ stateDiagram-v2
 ### Expiración de reservas
 
 La fuente de verdad es la fecha límite guardada en la reserva, no la ejecución de una tarea programada. La consulta de disponibilidad cuenta como disponibles los boletos en `hold` vencido, sin modificarlos. La operación de reserva puede tomarlos de forma atómica. La tarea programada solo pone al día los estados. El mismo principio aplica al límite de 5 minutos de `en_pago`.
+
+### Control de concurrencia
+
+- El control vive en la base de datos, no en candados de la aplicación (`synchronized`), para que funcione con más de una instancia.
+- Los boletos se toman con `SELECT ... FOR UPDATE SKIP LOCKED` dentro de una transacción; si no se obtiene la cantidad pedida, no se aparta ninguno.
+- La regla de una reserva en curso por comprador y evento se garantiza con un índice único parcial. Antes de insertar, en la misma transacción, se expira la reserva vencida del comprador y se liberan sus boletos.
 
 ### Idempotencia del pago
 
