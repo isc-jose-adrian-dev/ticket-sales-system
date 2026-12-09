@@ -1,0 +1,258 @@
+# Diseño del sistema - Sistema de Reservas y Venta de Boletos
+
+*Fecha: 2026-12-09 · Estado: diseñado, sin implementar*
+
+## 1. Contexto y objetivos
+
+Este documento describe **cómo** está diseñado el sistema y **por qué**. Lo que el sistema debe hacer (actores, alcance, requisitos y criterios de aceptación) está en la [especificación técnica](01-spec.md); el orden de construcción, en el [backlog](02-backlog-tasks.md). Las decisiones más difíciles de revertir tienen su propio [ADR](#9-índice-de-adrs).
+
+El diseño busca, en este orden:
+
+1. **No sobrevender** boletos ni cobrar dos veces.
+2. Que la consulta de disponibilidad sea rápida bajo carga.
+3. Funcionar con **costo cero** en servicios gratuitos, con una demo que cualquiera pueda probar.
+
+## 2. Arquitectura
+
+```mermaid
+flowchart TD
+    Cliente["Cliente (Swagger UI)"] -->|login| KC["Keycloak<br/>Cloud-IAM"]
+    Cliente --> API["API Spring Boot<br/>(monolito modular)"]
+    API --> PG[("PostgreSQL<br/>Neon")]
+    API --> Redis[("Redis<br/>Upstash")]
+    Pub["Publicador del outbox"] --> PG
+    Pub --> MQ[("RabbitMQ<br/>CloudAMQP")]
+    MQ --> Cons["Consumidor de pagos"]
+    Cons --> PG
+    Cons --> Prov["Proveedor de pagos<br/>(simulado)"]
+    Exp["Tarea de expiración"] --> PG
+```
+
+| Componente | Responsabilidad |
+| --- | --- |
+| API | Valida el token, aplica el límite de peticiones y atiende los endpoints |
+| PostgreSQL | **Fuente de verdad**: eventos, boletos, reservas y mensajes pendientes |
+| Redis | Cache de la consulta de disponibilidad |
+| Publicador del outbox | Envía a RabbitMQ los mensajes pendientes guardados en PostgreSQL |
+| RabbitMQ | Entrega los mensajes de "pago solicitado" |
+| Consumidor de pagos | Llama al proveedor, registra el resultado y marca la venta |
+| Tarea de expiración | Pone al día los estados de las reservas vencidas |
+| Keycloak | Emite los tokens y define los roles |
+
+Es un **monolito modular**: el publicador, el consumidor y la tarea de expiración forman parte de la misma aplicación y se muestran aparte porque se ejecutan por su cuenta. Un monolito permite demostrar concurrencia y mensajería sin el costo operativo de varios servicios.
+
+**Autenticación y demo.** La API valida la firma de los tokens con la clave pública de Keycloak, sin consultarlo en cada petición. Keycloak corre en Docker en local y en Cloud-IAM (plan Freemium) en la nube. Ese plan no incluye respaldos ni exportación del realm, así que la configuración usada en local se guarda en el repositorio. La demo publica varios compradores y un organizador, sin permisos de administración. Render gratuito suspende el servicio tras 15 minutos sin tráfico y tarda cerca de un minuto en despertar.
+
+## 3. Modelo de datos y estados
+
+| Entidad | Atributos clave | Relación |
+| --- | --- | --- |
+| Evento | id, nombre, fecha, venue, capacidad, precio | Tiene muchos boletos |
+| Boleto | id, evento_id, estado (`disponible` / `hold` / `en_pago` / `vendido`) | Pertenece a un evento. Sin número de butaca (admisión general) |
+| Reserva | id, comprador_id, evento_id, estado, cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de **un mismo evento**; comparten plazo y pago |
+| Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
+| Mensaje outbox | id, reserva_id, contenido, publicado_en | Se guarda en la misma transacción que el cambio a `en_pago` |
+
+Estados de la reserva: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
+
+Estados de un boleto:
+
+```mermaid
+stateDiagram-v2
+    disponible --> hold: reserva
+    hold --> disponible: 10 min sin solicitar pago
+    hold --> en_pago: solicita pago a tiempo
+    en_pago --> vendido: pago exitoso
+    en_pago --> disponible: rechazado o 5 min sin respuesta
+```
+
+Decisiones sobre el modelo:
+
+- **Boletos individuales, sin butaca.** Cada boleto es identificable, sin la complejidad de elegir asiento. El comprador pide una cantidad y el sistema elige cuáles.
+- **Reserva única que agrupa boletos.** Una "orden" y una "reserva" nacerían, cambiarían y terminarían juntas, así que son una sola entidad con un plazo y una clave de idempotencia.
+- **Los boletos no copian la fecha de expiración**: la consultan en la reserva, para que no se desincronice.
+- El diseño detallado de tablas, tipos e índices corresponde al paso de diseño de base de datos.
+
+## 4. Interfaz de la API
+
+| Endpoint | Acceso | Respuestas principales |
+| --- | --- | --- |
+| `POST /eventos` | `organizer` | 201 |
+| `GET /eventos` | Público | 200 |
+| `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
+| `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
+
+Reglas:
+
+- **La identidad sale del token**, nunca del cuerpo. `POST /reservas` recibe solo `eventoId` y `cantidad`; si recibiera el comprador, cualquiera podría reservar a nombre de otro.
+- **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
+- **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
+- **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
+
+## 5. Flujos principales
+
+### `POST /eventos`
+
+Valida token y rol, guarda el evento y crea sus boletos **en la misma transacción**, para que nunca exista un evento a medias.
+
+### `GET /eventos`
+
+Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el resultado con vencimiento. Si Redis no responde, responde desde PostgreSQL.
+
+### `POST /reservas`
+
+```
+1. Valida el token                  -> 401
+2. Revisa el límite de peticiones   -> 429
+3. Valida el rol                    -> 403
+4. Valida los datos (1 a 3)         -> 400
+5. En UNA transacción:
+     expira la reserva vencida del comprador, si la hay
+     toma los boletos libres        -> 409 si no alcanzan
+     crea la reserva                -> 409 si ya tiene una en curso
+6. Después del commit, invalida el cache
+<- 201 con el id de la reserva
+```
+
+Se rechaza primero lo barato, antes de tocar la base de datos.
+
+### `POST /reservas/{id}/pago`
+
+```
+1. Comprueba que la reserva sea del comprador (404) y siga vigente (409)
+2. En UNA transacción:
+     pasa la reserva y sus boletos a en_pago
+     genera y guarda la clave de idempotencia
+     registra el mensaje en el outbox
+<- 202 Accepted
+Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
+```
+
+### Procesamiento del pago (consumidor)
+
+```
+1. Recibe "pago solicitado"
+2. Comprueba que la reserva siga en en_pago y dentro de 5 minutos
+     si no: no cobra; consulta al proveedor por la clave y,
+            si ya hubo cobro, marca requiere_reembolso
+3. Llama al proveedor con la clave de idempotencia
+4. Éxito: reserva pagada y boletos vendidos; se registra la notificación
+   Rechazo: reserva rechazada y boletos disponibles
+```
+
+## 6. Decisiones de diseño
+
+### 6.1 Expiración que no depende de una tarea programada
+
+**Problema.** Render suspende la aplicación y la tarea programada no corre; un boleto vencido seguiría bloqueado.
+
+**Decisión.** La fuente de verdad es la fecha límite guardada (`expira_en`), no que la tarea haya corrido.
+
+- La consulta cuenta como disponibles los boletos con `hold` vencido, **sin modificarlos** (un `GET` no debe escribir).
+- La reserva puede tomar esos boletos de forma atómica. Si no, se mostrarían disponibles y la reserva fallaría.
+- La tarea solo pone al día los estados. El mismo principio aplica al límite de 5 minutos de `en_pago`.
+
+**Costo.** Consultas algo más complejas.
+
+### 6.2 Concurrencia: no sobrevender
+
+**Problema.** *Check-then-act*: Ana y Bruno leen que queda 1 boleto, ambos creen que alcanza, ambos lo apartan.
+
+**Decisión.** El control vive en la base de datos, con `SELECT ... FOR UPDATE SKIP LOCKED` dentro de una transacción; si no se obtiene la cantidad pedida, se deshace todo y se responde `409`. Ver [ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md).
+
+**Alternativas descartadas.** Una transacción sola (con `READ COMMITTED` dos pueden leer lo mismo), un procedimiento almacenado (cambia dónde vive el código, no la concurrencia), `synchronized` (solo protege una instancia) y bloqueo optimista (muchos reintentos con alta competencia).
+
+**Costo.** Alguna petición puede rechazarse aunque un reintento la lograría.
+
+### 6.3 Una reserva en curso por comprador y evento
+
+**Problema.** Dos peticiones simultáneas del mismo comprador. `SKIP LOCKED` no ayuda: bloquea filas existentes y aquí aún no hay ninguna.
+
+**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md).
+
+**Alternativa descartada.** Consulta previa o trigger: ninguno ve la fila no confirmada de otra transacción.
+
+### 6.4 Pago solicitado cerca del límite de tiempo
+
+**Problema.** El comprador solicita el pago en el minuto 9:59 y el mensaje se procesa en el 10:03; la expiración liberaría el boleto con un cobro en curso.
+
+**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md).
+
+**Costo.** Un boleto puede quedar apartado hasta unos 15 minutos.
+
+### 6.5 Idempotencia del pago
+
+**Problema.** El cobro sale bien, la aplicación se cae antes de guardar y RabbitMQ reentrega el mensaje.
+
+**Decisión.** Clave de idempotencia generada **una sola vez** al aceptar la solicitud, guardada antes de publicar y enviada al proveedor en cada intento. El proveedor devuelve el resultado original sin cobrar de nuevo y la base no registra otra venta.
+
+### 6.6 Entrega de mensajes
+
+**Problema (dual write).** Guardar en PostgreSQL y publicar en RabbitMQ son dos sistemas sin transacción común. Guardar y luego publicar puede dejar la reserva en `en_pago` sin nadie que la procese; publicar y luego guardar puede cobrar algo que figura como no pagado.
+
+**Decisión.** Transactional Outbox. Ver [ADR-0004](adr/0004-transactional-outbox.md).
+
+- La entrega es "al menos una vez": puede haber duplicados y la clave de idempotencia los cubre.
+- Fallos temporales: hasta 3 intentos con pausa creciente y después Dead Letter Queue. Mensajes mal formados: directo a la Dead Letter Queue.
+
+### 6.7 Cache de disponibilidad
+
+- Cache-aside, TTL de **30 segundos**, configurable.
+- Se invalida después del commit. El vencimiento de un hold no invalida nada: el TTL limita el atraso.
+- Redis caído: responde desde PostgreSQL, con un tiempo de espera corto hacia Redis.
+- Las reservas deciden **siempre** contra PostgreSQL: el cache sirve para mostrar, la base de datos sirve para decidir.
+- Si falla la invalidación, la operación es exitosa y se registra el error. No se crea un worker: el error se corrige solo al vencer el TTL, mientras que un pago perdido no.
+
+Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2 consultas por minuto a la base; subirlo a 5 minutos ahorra muy poco más y empeora mucho el dato.
+
+### 6.8 Límite de peticiones
+
+60 por minuto por IP en la consulta pública y 30 por minuto por usuario en los endpoints autenticados (valores iniciales, configurables). El contador vive en la memoria de la aplicación porque hay una sola instancia. Ver [ADR-0006](adr/0006-rate-limit-en-memoria.md). Frena abusos sencillos, no un DDoS distribuido.
+
+## 7. Trade-offs
+
+| Elegí | En lugar de | Gano | Pierdo | Lo revisaría si |
+| --- | --- | --- | --- | --- |
+| Admisión general | Butacas numeradas | Modelo y concurrencia más simples | El comprador no elige asiento | El venue tuviera asientos asignados |
+| Todo o nada | Reserva parcial | Nadie recibe una cantidad que no pidió | Debe volver a intentar | El negocio prefiriera vender lo que quede |
+| Máximo 3 y una reserva en curso | Sin límites | Menos acaparamiento | No sirve a grupos grandes; no limita compras repetidas | Hubiera ventas por grupo |
+| Sin cancelación | Permitir cancelar | Menos alcance y estados | Boletos apartados hasta que expiren | Hubiera mucha demanda insatisfecha |
+| Estado `en_pago` | Expirar siempre a los 10 min | No se libera un boleto con cobro en curso | Más tiempo apartado y un estado más | El proveedor respondiera de inmediato |
+| Pago asíncrono con consulta periódica | Esperar la respuesta, o webhook | La petición no depende del proveedor | El cliente debe consultar | Hubiera una interfaz que necesitara avisos al instante |
+| Transactional Outbox | Publicar directo | No se pierde el mensaje | Una tabla, un proceso y algo de demora | Perder un mensaje no tuviera consecuencias |
+| 3 intentos y DLQ | Reintentar siempre | Un mensaje dañado no se repite sin fin | Alguien debe revisar la DLQ | Las fallas duraran más que los reintentos |
+| Control en la base de datos | `synchronized` | Funciona con varias instancias | La lógica depende de la base | La fuente de verdad cambiara de sistema |
+| `SKIP LOCKED` | Bloqueo optimista o con espera | Poca espera con mucha competencia | Algún 409 evitable | Se eligieran butacas concretas |
+| Índice único parcial | Consulta previa o trigger | La unicidad queda garantizada | Expirar antes de insertar | La regla permitiera varias reservas |
+| Expiración al consultar y reservar | Depender solo de la tarea | Correcto aunque la app haya dormido | Consultas más complejas | Afectara el rendimiento |
+| Cache con TTL de 30 s | Sin cache o TTL largo | Menos carga en la base | Datos algo atrasados | La medición mostrara que no ayuda |
+| Consulta pública | Exigir sesión | La demo se ve sin registrarse | Más expuesta a abuso | Los datos fueran sensibles |
+| 404 en recursos ajenos | 403 | No se revela qué existe | Depurar cuesta más | La existencia no fuera sensible |
+| Rate limit en memoria | Redis | Sin llamadas ni cuota extra | No se comparte y se pierde al reiniciar | Hubiera más de una instancia |
+| Monolito modular | Microservicios | Menos operación | Todo se despliega junto | Equipos o cargas necesitaran separarse |
+| Servicios gratuitos | Planes de pago | Costo cero | Suspensión, cuotas y menos garantías | Hubiera usuarios reales |
+| Keycloak en Cloud-IAM | Alojarlo o cambiar de herramienta | Conservo Keycloak sin operarlo | Sin respaldos, exportación ni SLA | Sus términos o límites no sirvieran |
+
+## 8. Riesgos y preguntas abiertas
+
+1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
+2. **Comprador:** ¿hace falta guardarlo en la base o basta con el id del token? Se resuelve en el diseño de base de datos.
+3. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
+4. **Liberación de `en_pago` vencido:** debe asignarse con claridad a un componente y a una tarea del backlog.
+5. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
+6. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
+7. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
+8. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
+
+## 9. Índice de ADRs
+
+| ADR | Decisión |
+| --- | --- |
+| [0001](adr/0001-skip-locked-para-reservar-boletos.md) | `SKIP LOCKED` en PostgreSQL para reservar boletos |
+| [0002](adr/0002-indice-unico-parcial-reserva-en-curso.md) | Índice único parcial para una reserva en curso |
+| [0003](adr/0003-estado-en-pago-con-limite-propio.md) | Estado `en_pago` con límite propio |
+| [0004](adr/0004-transactional-outbox.md) | Transactional Outbox para publicar mensajes |
+| [0005](adr/0005-404-en-recursos-ajenos.md) | `404` ante recursos ajenos |
+| [0006](adr/0006-rate-limit-en-memoria.md) | Rate limit en memoria |
