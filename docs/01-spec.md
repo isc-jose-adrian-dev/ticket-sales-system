@@ -1,6 +1,6 @@
 # Spec Técnico - Sistema de Reservas y Venta de Boletos (Portafolio)
 
-*Fecha: 2026-12-02 · Última actualización: 2026-12-08*
+*Fecha: 2026-12-02 · Última actualización: 2026-12-09*
 
 ## Resumen y objetivo
 
@@ -78,96 +78,26 @@ La API (Spring Boot, monolito modular) corre en Render y se apoya en tres servic
 
 ```mermaid
 flowchart TD
-    Cliente["Cliente (Swagger UI)"] -->|login| KC["Keycloak<br/>Cloud-IAM"]
-    Cliente --> API["API Spring Boot<br/>(monolito modular)"]
+    Cliente["Cliente (Swagger UI)"] --> API["API Spring Boot<br/>(monolito modular)"]
     API --> PG[("PostgreSQL<br/>Neon")]
     API --> Redis[("Redis<br/>Upstash")]
-    Pub["Publicador del outbox"] --> PG
-    Pub --> MQ[("RabbitMQ<br/>CloudAMQP")]
-    MQ --> Cons["Consumidor de pagos"]
-    Cons --> PG
-    Cons --> Prov["Proveedor de pagos<br/>(simulado)"]
-    Exp["Tarea de expiración"] --> PG
+    API --> MQ[("RabbitMQ<br/>CloudAMQP")]
+    API --> KC["Keycloak<br/>roles y auth"]
 ```
 
-El publicador, el consumidor y la tarea de expiración son parte de la misma aplicación; se muestran aparte porque se ejecutan por su cuenta.
-
-### Autenticación y demo pública
-
-- Keycloak corre en Docker en local y en Cloud-IAM (plan Freemium) en la nube, sujeto a revisar sus términos antes de registrarse.
-- El plan Freemium no incluye respaldos ni exportación del realm: la configuración del realm usada en local se guarda en el repositorio.
-- La demo publica varios usuarios de prueba `buyer` y uno `organizer`, sin permisos de administración.
-- El plan gratuito de Render suspende el servicio tras 15 minutos sin tráfico y tarda alrededor de un minuto en despertar; el README debe advertirlo.
+El diagrama completo, la autenticación, la demo pública y las decisiones de diseño están en el [documento de diseño](03-system-design.md#2-arquitectura).
 
 ## Interfaz de la API
 
-| Endpoint | Acceso | Respuestas principales |
-| --- | --- | --- |
-| `POST /eventos` | `organizer` | 201 |
-| `GET /eventos` | Público | 200 |
-| `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
-| `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
-
-- La identidad del comprador se toma del token, nunca del cuerpo de la petición. `POST /reservas` recibe solo `eventoId` y `cantidad`.
-- El pago es asíncrono: responde 202 con la ubicación de la reserva y el cliente consulta `GET /reservas/{id}` para conocer el resultado.
-- Todos los endpoints pueden responder 429 al superar el límite de frecuencia. El límite reduce el abuso, pero no protege de un ataque distribuido (DDoS).
+Cinco endpoints: crear evento, consultar eventos (público), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api).
 
 ## Modelo de datos (alto nivel)
 
-| Entidad | Atributos clave | Relación |
-| --- | --- | --- |
-| Evento | id, nombre, fecha, venue, capacidad, precio | Un evento tiene muchos boletos |
-| Boleto | id, evento_id, estado (disponible / hold / en_pago / vendido), sin número de butaca | Pertenece a un evento |
-| Reserva (Hold) | id, comprador_id, evento_id, estado (activa / en_pago / pagada / rechazada / expirada / requiere_reembolso), cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de un mismo evento; sus boletos comparten plazo y pago |
-| Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
-| Mensaje outbox | id, reserva_id, contenido, publicado_en | Pertenece a una reserva; se guarda en la misma transacción que el cambio a `en_pago` |
+Entidades: Evento, Boleto, Reserva, Comprador y mensaje del outbox. Los atributos, las relaciones y los estados están en el [documento de diseño](03-system-design.md#3-modelo-de-datos-y-estados).
 
 ## Flujos principales
 
-Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `en_pago` y se registra un mensaje "pago solicitado" que se publica en RabbitMQ. Un consumidor de la aplicación llama al proveedor de pagos (simulado) y registra el resultado. Cuenta el momento en que el servidor acepta la solicitud, no el momento en que se procesa.
-
-```mermaid
-stateDiagram-v2
-    disponible --> hold: reserva
-    hold --> disponible: pasan 10 min sin solicitar pago
-    hold --> en_pago: solicita pago a tiempo
-    en_pago --> vendido: pago exitoso
-    en_pago --> disponible: pago rechazado o 5 min sin respuesta
-```
-
-### Expiración de reservas
-
-La fuente de verdad es la fecha límite guardada en la reserva, no la ejecución de una tarea programada. La consulta de disponibilidad cuenta como disponibles los boletos en `hold` vencido, sin modificarlos. La operación de reserva puede tomarlos de forma atómica. La tarea programada solo pone al día los estados. El mismo principio aplica al límite de 5 minutos de `en_pago`.
-
-### Control de concurrencia
-
-- El control vive en la base de datos, no en candados de la aplicación (`synchronized`), para que funcione con más de una instancia.
-- Los boletos se toman con `SELECT ... FOR UPDATE SKIP LOCKED` dentro de una transacción; si no se obtiene la cantidad pedida, no se aparta ninguno.
-- La regla de una reserva en curso por comprador y evento se garantiza con un índice único parcial. Antes de insertar, en la misma transacción, se expira la reserva vencida del comprador y se liberan sus boletos.
-
-### Idempotencia del pago
-
-La clave de idempotencia se genera una sola vez al aceptar la solicitud de pago, se guarda antes de publicar el mensaje y se envía al proveedor en cada intento. Ante un reintento, el proveedor devuelve el resultado original sin volver a cobrar, y la aplicación no registra una segunda venta.
-
-### Entrega de mensajes
-
-- Transactional Outbox: el cambio a `en_pago` y el mensaje pendiente se guardan en la misma transacción. Un publicador periódico lo envía a RabbitMQ y lo marca como publicado solo tras la confirmación del broker.
-- La entrega es "al menos una vez": puede haber duplicados y la clave de idempotencia los cubre.
-- Antes de cobrar, el consumidor comprueba que la reserva siga en `en_pago` y dentro de sus 5 minutos. Si no, no cobra; consulta al proveedor por la clave y, si ya hubo un cobro, marca `requiere_reembolso`.
-- Los fallos temporales se reintentan con pausa creciente, hasta 3 intentos, y después pasan a una Dead Letter Queue. Los mensajes mal formados van directo a ella.
-
-### Cache de disponibilidad
-
-- Patrón cache-aside en Redis para `GET /eventos`, con TTL de 30 segundos (configurable).
-- Se invalida después del commit cuando cambia la disponibilidad. El vencimiento de un hold no invalida nada: el TTL limita ese atraso.
-- Si Redis no responde (con un tiempo de espera corto), `GET /eventos` responde desde PostgreSQL.
-- Las reservas deciden siempre contra PostgreSQL. Si falla la invalidación, la operación se considera exitosa y el error se registra en el log.
-
-### Límite de peticiones
-
-- El contador vive en la memoria de la aplicación, porque la demo corre en una sola instancia y así no consume cuota de Redis.
-- Limitación aceptada: se pierde al reiniciar o suspenderse el servicio, y con varias instancias cada una contaría por separado (habría que moverlo a Redis).
+Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `en_pago` y el pago se procesa de forma asíncrona. Si no, el hold expira y el boleto vuelve a estar disponible sin intervención manual. El detalle de los flujos y de las decisiones de concurrencia, mensajería, expiración, cache y límite de peticiones está en el [documento de diseño](03-system-design.md#5-flujos-principales); las decisiones más importantes tienen su [ADR](adr/).
 
 ## Criterios de aceptación
 
