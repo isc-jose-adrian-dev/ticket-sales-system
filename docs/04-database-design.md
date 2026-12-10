@@ -54,3 +54,58 @@ erDiagram
 - **La relación vive en el boleto (`boleto.reserva_id`), sin tabla intermedia.** El estado que decide la concurrencia queda en la misma fila que se bloquea. No hace falta historial: los boletos son intercambiables y la reserva conserva `cantidad`. Se revisaría si hubiera butacas numeradas o reembolsos parciales.
 - **La reserva guarda el `importe` total.** Es un hecho histórico: si el precio del evento cambiara, lo cobrado y lo que haya que reembolsar no deben cambiar. El desglose por boleto queda fuera de alcance porque no hay descuentos.
 - **No hay tabla de compradores.** La reserva guarda `comprador_id`, el `sub` del token de Keycloak. El sistema no tiene datos propios del comprador. Se pierde la integridad referencial y, si se recreara el realm, las reservas anteriores quedarían huérfanas. Si hiciera falta correo o perfil, se agregaría con una migración.
+
+## 3. Modelo lógico
+
+Tablas y columnas en `snake_case` y en singular. Las restricciones y los índices se definen en las secciones siguientes.
+
+### `evento`
+
+| Columna | Tipo | Nulo | Nota |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Clave primaria |
+| `nombre` | `VARCHAR(150)` | No | |
+| `fecha` | `TIMESTAMPTZ` | No | |
+| `venue` | `VARCHAR(150)` | No | |
+| `capacidad` | `INTEGER` | No | |
+| `precio` | `NUMERIC(10,2)` | No | |
+
+### `reserva`
+
+| Columna | Tipo | Nulo | Nota |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Clave primaria |
+| `comprador_id` | `UUID` | No | `sub` del token |
+| `evento_id` | `UUID` | No | FK a `evento` |
+| `estado` | `VARCHAR(20)` | No | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso` |
+| `cantidad` | `INTEGER` | No | |
+| `importe` | `NUMERIC(12,2)` | No | Total al momento de reservar |
+| `expira_en` | `TIMESTAMPTZ` | No | Límite para solicitar el pago |
+| `pago_solicitado_en` | `TIMESTAMPTZ` | Sí | Inicio del límite de 5 minutos |
+| `clave_idempotencia` | `UUID` | Sí | Se genera al solicitar el pago |
+
+### `boleto`
+
+| Columna | Tipo | Nulo | Nota |
+| --- | --- | --- | --- |
+| `id` | `BIGINT` autogenerado | No | Clave primaria |
+| `evento_id` | `UUID` | No | FK a `evento` |
+| `reserva_id` | `UUID` | Sí | FK a `reserva`; nulo si está disponible |
+| `estado` | `VARCHAR(20)` | No | `disponible`, `hold`, `en_pago`, `vendido` |
+
+### `mensaje_outbox`
+
+| Columna | Tipo | Nulo | Nota |
+| --- | --- | --- | --- |
+| `id` | `BIGINT` autogenerado | No | Clave primaria |
+| `reserva_id` | `UUID` | No | FK a `reserva` |
+| `contenido` | `JSONB` | No | |
+| `publicado_en` | `TIMESTAMPTZ` | Sí | Nulo mientras está pendiente |
+
+### Decisiones
+
+- **Claves.** `UUID` versión 7, generado por la aplicación, en lo que viaja por la API (`evento`, `reserva`). `BIGINT` en las tablas internas. El UUID dificulta adivinar ids, pero el acceso se controla validando al dueño.
+- **Dinero.** `NUMERIC`, exacto; en Java, `BigDecimal`. Se descartó el punto flotante por impreciso y los enteros en centavos por el riesgo de olvidar la conversión.
+- **Fechas.** `TIMESTAMPTZ`, que representa un instante sin depender de la zona horaria de cada máquina; en Java, `Instant`.
+- **Estados.** `VARCHAR` con `CHECK`. Los define el código, así que una tabla catálogo no evitaría desplegar y un `ENUM` de PostgreSQL no permite quitar valores.
+- **Redundancias deliberadas.** `reserva.cantidad` y `reserva.evento_id` podrían deducirse de sus boletos mientras los tiene, pero deben conservarse cuando se liberan.
