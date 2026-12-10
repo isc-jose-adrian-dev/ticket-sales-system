@@ -93,7 +93,7 @@ Cinco endpoints: crear evento, consultar eventos (público), crear reserva, cons
 
 ## Modelo de datos (alto nivel)
 
-Entidades: Evento, Boleto, Reserva, Comprador y mensaje del outbox. Los atributos, las relaciones y los estados están en el [documento de diseño](03-system-design.md#3-modelo-de-datos-y-estados).
+Entidades: Evento, Boleto, Reserva y mensaje del outbox; el comprador se identifica por su token y no es una entidad propia. Los atributos, las relaciones y los estados están en el [documento de diseño](03-system-design.md#3-modelo-de-datos-y-estados), y el esquema en el [diseño de base de datos](04-database-design.md).
 
 ## Flujos principales
 

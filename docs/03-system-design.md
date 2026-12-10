@@ -48,9 +48,8 @@ Es un **monolito modular**: el publicador, el consumidor y la tarea de expiraci�
 | Entidad | Atributos clave | Relación |
 | --- | --- | --- |
 | Evento | id, nombre, fecha, venue, capacidad, precio | Tiene muchos boletos |
-| Boleto | id, evento_id, estado (`disponible` / `hold` / `en_pago` / `vendido`) | Pertenece a un evento. Sin número de butaca (admisión general) |
-| Reserva | id, comprador_id, evento_id, estado, cantidad, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de **un mismo evento**; comparten plazo y pago |
-| Comprador | id, nombre, rol (Keycloak) | Tiene muchas reservas |
+| Boleto | id, evento_id, reserva_id, estado (`disponible` / `hold` / `en_pago` / `vendido`) | Pertenece a un evento y, si está apartado o vendido, a una reserva. Sin número de butaca (admisión general) |
+| Reserva | id, comprador_id, evento_id, estado, cantidad, importe, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de **un mismo evento**; comparten plazo y pago |
 | Mensaje outbox | id, reserva_id, contenido, publicado_en | Se guarda en la misma transacción que el cambio a `en_pago` |
 
 Estados de la reserva: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
@@ -71,7 +70,8 @@ Decisiones sobre el modelo:
 - **Boletos individuales, sin butaca.** Cada boleto es identificable, sin la complejidad de elegir asiento. El comprador pide una cantidad y el sistema elige cuáles.
 - **Reserva única que agrupa boletos.** Una "orden" y una "reserva" nacerían, cambiarían y terminarían juntas, así que son una sola entidad con un plazo y una clave de idempotencia.
 - **Los boletos no copian la fecha de expiración**: la consultan en la reserva, para que no se desincronice.
-- El diseño detallado de tablas, tipos e índices corresponde al paso de diseño de base de datos.
+- **El comprador no es una entidad propia.** Su identidad vive en Keycloak; la reserva guarda el `sub` del token en `comprador_id`.
+- El diseño detallado de tablas, tipos e índices está en el [diseño de base de datos](04-database-design.md).
 
 ## 4. Interfaz de la API
 
@@ -238,13 +238,12 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 ## 8. Riesgos y preguntas abiertas
 
 1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
-2. **Comprador:** ¿hace falta guardarlo en la base o basta con el id del token? Se resuelve en el diseño de base de datos.
-3. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
-4. **Liberación de `en_pago` vencido:** debe asignarse con claridad a un componente y a una tarea del backlog.
-5. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
-6. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
-7. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
-8. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
+2. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
+3. **Liberación de `en_pago` vencido:** debe asignarse con claridad a un componente y a una tarea del backlog.
+4. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
+5. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
+6. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
+7. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
 
 ## 9. Índice de ADRs
 

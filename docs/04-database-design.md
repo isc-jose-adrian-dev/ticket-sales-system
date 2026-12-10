@@ -30,4 +30,27 @@ A2, A3 y A4 comparten la misma definición, que debe escribirse una sola vez en 
 
 ### Hallazgos
 
-- **Boleto necesita saber a qué reserva pertenece.** Para decidir si un `hold` venció hay que llegar al plazo guardado en la reserva, y el modelo del documento de diseño no incluye esa relación. Se resuelve en el modelo conceptual.
+- **Boleto necesita saber a qué reserva pertenece.** Para decidir si un `hold` venció hay que llegar al plazo guardado en la reserva, y el documento de diseño no incluía esa relación. Se resuelve en el modelo conceptual.
+
+## 2. Modelo conceptual
+
+```mermaid
+erDiagram
+    EVENTO ||--o{ BOLETO : tiene
+    EVENTO ||--o{ RESERVA : recibe
+    RESERVA |o--o{ BOLETO : aparta
+    RESERVA ||--o| MENSAJE_OUTBOX : genera
+```
+
+| Relación | Cardinalidad | Nota |
+| --- | --- | --- |
+| Evento - Boleto | 1 a N | N es la capacidad del evento |
+| Evento - Reserva | 1 a N | Todos los boletos de una reserva son del mismo evento |
+| Reserva - Boleto | 0..1 a 0..3 | Un boleto `disponible` no tiene reserva; al liberarse, pierde la que tenía |
+| Reserva - Mensaje outbox | 1 a 0..1 | Solo existe si se solicitó el pago |
+
+### Decisiones
+
+- **La relación vive en el boleto (`boleto.reserva_id`), sin tabla intermedia.** El estado que decide la concurrencia queda en la misma fila que se bloquea. No hace falta historial: los boletos son intercambiables y la reserva conserva `cantidad`. Se revisaría si hubiera butacas numeradas o reembolsos parciales.
+- **La reserva guarda el `importe` total.** Es un hecho histórico: si el precio del evento cambiara, lo cobrado y lo que haya que reembolsar no deben cambiar. El desglose por boleto queda fuera de alcance porque no hay descuentos.
+- **No hay tabla de compradores.** La reserva guarda `comprador_id`, el `sub` del token de Keycloak. El sistema no tiene datos propios del comprador. Se pierde la integridad referencial y, si se recreara el realm, las reservas anteriores quedarían huérfanas. Si hiciera falta correo o perfil, se agregaría con una migración.
