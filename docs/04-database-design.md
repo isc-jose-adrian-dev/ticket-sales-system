@@ -149,6 +149,24 @@ Las restricciones llevan nombre para que la aplicación pueda reconocer cuál se
 | Una reserva en curso tiene tantos boletos como `cantidad` | Transacción de reserva y pruebas | Igual que la anterior |
 | Un `hold` vencido cuenta como disponible | Consultas | Depende del tiempo y de otra tabla; un `CHECK` solo se evalúa al escribir |
 
-### Pendiente para la prueba en papel
+## 5. Índices
+
+Las claves primarias y las restricciones únicas del paso 4 ya crean sus índices. Se añaden solo los que responden a un acceso de la sección 1.
+
+| Índice | Definición | Accesos | Razón |
+| --- | --- | --- | --- |
+| `ix_boleto_evento_estado` | `boleto (evento_id, estado)` | A2, A3, A4 | Buscar y contar boletos de un evento |
+| `ix_boleto_reserva` | `boleto (reserva_id)` donde `reserva_id` no es nulo | A5, A7, A8 | Actualizar los boletos de una reserva; las FK no crean índice |
+| `ix_reserva_activa_vence` | `reserva (expira_en)` donde `estado = 'activa'` | A8 | Holds vencidos |
+| `ix_reserva_en_pago_desde` | `reserva (pago_solicitado_en)` donde `estado = 'en_pago'` | A8 | Pagos sin respuesta en 5 minutos |
+| `ix_outbox_pendiente` | `mensaje_outbox (id)` donde `publicado_en` es nulo | A6 | Mensajes por publicar, del más antiguo al más nuevo |
+
+Los índices parciales solo contienen las filas que la consulta necesita, así que no crecen con el historial.
+
+**No se indexa:** `evento` (pocas filas) ni `reserva.evento_id` (ningún acceso filtra solo por él). A9 usa la clave primaria.
+
+**Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que cuenta boletos de todos los eventos, aproveche el índice. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
+
+## Pendiente para la prueba en papel
 
 - Definir en qué estado queda una reserva cuyo `en_pago` supera los 5 minutos sin respuesta.
