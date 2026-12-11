@@ -167,6 +167,31 @@ Los índices parciales solo contienen las filas que la consulta necesita, así q
 
 **Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que cuenta boletos de todos los eventos, aproveche el índice. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
 
-## Pendiente para la prueba en papel
+## 6. Concurrencia y transacciones
 
-- Definir en qué estado queda una reserva cuyo `en_pago` supera los 5 minutos sin respuesta.
+Aislamiento `READ COMMITTED`, el predeterminado de PostgreSQL. La seguridad la dan los bloqueos de fila, las condiciones en el `WHERE` y las restricciones del paso 4.
+
+### Tomar boletos (A3)
+
+`SELECT ... FOR UPDATE SKIP LOCKED` sobre las filas de `boleto` ([ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md)), y `uq_reserva_en_curso` contra dos peticiones del mismo comprador.
+
+### Cambios de estado de una reserva
+
+Cada transición es una **actualización condicional**: el `WHERE` incluye el estado de origen y el plazo, y se revisan las filas modificadas. Se descartaron leer y después escribir (el último gana) y el bloqueo optimista con `version` (obliga a capturar y reintentar).
+
+| Transición | Condición | Si modifica 0 filas |
+| --- | --- | --- |
+| `activa` a `en_pago` (A5) | Dentro de `expira_en` | No se acepta el pago |
+| `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
+| `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
+| `en_pago` a `expirada` (A8) | Pasados los 5 minutos | No hacer nada |
+
+El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
+
+**Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `expirada`, y libera los boletos que aún sean de esa reserva.
+
+### Reglas de toda transacción que cambia estados
+
+1. Actualizar primero `reserva` y después `boleto`, para evitar deadlocks.
+2. Al vender o pasar a `en_pago`, los boletos modificados deben ser igual a `cantidad`; si no, se deshace todo.
+3. No llamar al proveedor de pagos dentro de una transacción: mantendría filas bloqueadas mientras responde.
