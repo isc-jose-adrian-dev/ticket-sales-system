@@ -239,11 +239,10 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 
 1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
 2. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
-3. **Liberación de `en_pago` vencido:** debe asignarse con claridad a un componente y a una tarea del backlog.
-4. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
-5. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
-6. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
-7. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
+3. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
+4. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
+5. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
+6. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
 
 ## 9. Índice de ADRs
 

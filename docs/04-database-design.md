@@ -195,3 +195,20 @@ El consumidor y la expiración usan condiciones de plazo opuestas, así que el r
 1. Actualizar primero `reserva` y después `boleto`, para evitar deadlocks.
 2. Al vender o pasar a `en_pago`, los boletos modificados deben ser igual a `cantidad`; si no, se deshace todo.
 3. No llamar al proveedor de pagos dentro de una transacción: mantendría filas bloqueadas mientras responde.
+
+## 7. Migraciones
+
+El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo lo que usa. Una migración integrada a `main` no se edita; los errores se corrigen con una nueva.
+
+| Orden previsto | Tarea | Contenido |
+| --- | --- | --- |
+| `V1__crear_evento` | T09 | Tabla `evento` y sus restricciones |
+| `V2__crear_boleto` | T11 | Tabla `boleto` sin `reserva_id`, `ck_boleto_estado` e `ix_boleto_evento_estado` |
+| `V3__crear_reserva` | T13 | Tabla `reserva` sin las columnas de pago, `boleto.reserva_id`, `ck_boleto_reserva`, la FK compuesta e `ix_boleto_reserva` |
+| `V4__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
+| `V5__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
+| `V6__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
+| `V7__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
+| `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
+
+La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
