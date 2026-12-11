@@ -109,3 +109,46 @@ Tablas y columnas en `snake_case` y en singular. Las restricciones y los índice
 - **Fechas.** `TIMESTAMPTZ`, que representa un instante sin depender de la zona horaria de cada máquina; en Java, `Instant`.
 - **Estados.** `VARCHAR` con `CHECK`. Los define el código, así que una tabla catálogo no evitaría desplegar y un `ENUM` de PostgreSQL no permite quitar valores.
 - **Redundancias deliberadas.** `reserva.cantidad` y `reserva.evento_id` podrían deducirse de sus boletos mientras los tiene, pero deben conservarse cuando se liberan.
+
+## 4. Integridad
+
+La base debe rechazar datos inválidos aunque el código tenga un error. Además de las claves primarias, las FK y los `NOT NULL` del modelo lógico:
+
+### Reglas de una fila
+
+| Tabla | Restricción | Regla |
+| --- | --- | --- |
+| `evento` | `ck_evento_capacidad` | `capacidad > 0` |
+| `evento` | `ck_evento_precio` | `precio > 0` |
+| `reserva` | `ck_reserva_estado` | `estado` es uno de los valores definidos |
+| `reserva` | `ck_reserva_cantidad` | `cantidad` entre 1 y 3 |
+| `reserva` | `ck_reserva_importe` | `importe > 0` |
+| `reserva` | `ck_reserva_pago_completo` | `clave_idempotencia` y `pago_solicitado_en` son ambos nulos o ambos no nulos |
+| `reserva` | `ck_reserva_pago_estado` | En `activa` son nulos; en `en_pago`, `pagada`, `rechazada` y `requiere_reembolso` son obligatorios; en `expirada`, cualquiera |
+| `boleto` | `ck_boleto_estado` | `estado` es uno de los valores definidos |
+| `boleto` | `ck_boleto_reserva` | `reserva_id` es nulo si y solo si `estado` es `disponible` |
+
+### Reglas entre filas o tablas
+
+| Restricción | Definición | Qué impide |
+| --- | --- | --- |
+| `uq_reserva_id_evento` | Único `reserva (id, evento_id)` | Es el destino de la FK compuesta |
+| `fk_boleto_reserva` | `boleto (reserva_id, evento_id)` referencia a `reserva (id, evento_id)` | Un boleto de un evento en una reserva de otro. No se comprueba si `reserva_id` es nulo |
+| `uq_reserva_en_curso` | Índice único parcial `(comprador_id, evento_id)` en `activa` y `en_pago` | Dos reservas en curso (RF-11, [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md)) |
+| `uq_reserva_clave` | Único `reserva (clave_idempotencia)` | Dos reservas con la misma clave |
+| `uq_outbox_reserva` | Único `mensaje_outbox (reserva_id)` | Dos mensajes de pago para una reserva |
+
+Las restricciones llevan nombre para que la aplicación pueda reconocer cuál se violó; por ejemplo, `uq_reserva_en_curso` se responde con `409`.
+
+### Lo que la base no garantiza
+
+| Regla | Quién la protege | Por qué |
+| --- | --- | --- |
+| Capacidad máxima de 1,000 boletos por evento (configurable) | Validación de la API (`400`) | Es un límite por recursos gratuitos, no una regla de negocio |
+| Los boletos de un evento no superan su capacidad | Transacción de creación y pruebas | Cruza varias filas; exigiría triggers |
+| Una reserva en curso tiene tantos boletos como `cantidad` | Transacción de reserva y pruebas | Igual que la anterior |
+| Un `hold` vencido cuenta como disponible | Consultas | Depende del tiempo y de otra tabla; un `CHECK` solo se evalúa al escribir |
+
+### Pendiente para la prueba en papel
+
+- Definir en qué estado queda una reserva cuyo `en_pago` supera los 5 minutos sin respuesta.

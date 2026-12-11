@@ -77,7 +77,7 @@ Decisiones sobre el modelo:
 
 | Endpoint | Acceso | Respuestas principales |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | 201 |
+| `POST /eventos` | `organizer` | 201; 400 si los datos son inválidos o la capacidad supera el límite |
 | `GET /eventos` | Público | 200 |
 | `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
