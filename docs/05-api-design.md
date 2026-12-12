@@ -121,7 +121,71 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 
 **Solo `eventoId`, sin datos del evento.** Copiar el nombre o la descripción obligaría a un `JOIN` en cada consulta y ataría el contrato de la reserva a la forma del evento. El costo es que el cliente debe buscar el evento en `GET /eventos`, y con paginación el evento podría no estar en la primera página. Se revisaría si ese costo se vuelve un problema real para algún cliente.
 
+### 3.2 Evento
+
+**Request de `POST /eventos`.**
+
+| Campo | Tipo | Obligatorio | Validación |
+| --- | --- | --- | --- |
+| `nombre` | texto | Sí | No vacío (sin contar espacios); máximo 150 |
+| `fecha` | fecha y hora | Sí | Posterior al momento actual, según el reloj del servidor |
+| `venue` | texto | Sí | No vacío (sin contar espacios); máximo 150 |
+| `capacidad` | entero | Sí | De 1 a 1,000 (el máximo es configurable) |
+| `precio` | decimal | Sí | Mayor que 0; máximo 2 decimales; máximo 99,999,999.99 |
+
+```json
+{
+  "nombre": "Concierto de primavera",
+  "fecha": "2027-03-20T20:00:00Z",
+  "venue": "Foro Sol",
+  "capacidad": 500,
+  "precio": "750.00"
+}
+```
+
+**Campos controlados por el servidor.** `id` y `boletosDisponibles` no se aceptan: si el cliente los envía, responde `400` indicando el campo. Se prefiere rechazar a ignorar en silencio, para que el cliente no crea que fijó un valor que se descartó. Spring ignora por defecto las propiedades desconocidas, así que el rechazo debe configurarse de forma explícita.
+
+**Criterio de validación.** Se validan solo las reglas que **protegen al sistema** (no vacío, máximos de la columna, rangos, positivos), nunca las que adivinan lo que el negocio considera válido. Un mínimo de largo para `nombre` o `venue` rechazaría datos legítimos ("Foro Sol" tiene 8 caracteres, "U2" es un nombre válido). El contrato nunca debe aceptar lo que la base de datos va a rechazar, porque eso sería un `500` y no un `400`.
+
+**Regla de la fecha.** Basta con que sea futura (`fecha > ahora`). Como incluye la hora, un evento de hoy a una hora posterior es válido y no hay casos especiales para "hoy".
+
+**Alternativa descartada.** Exigir un mínimo de anticipación (por ejemplo, 3 días) para garantizar un plazo de venta. Es una regla de negocio que el spec no pide, exigiría un valor configurable y complicaría las pruebas. Se revisaría si el negocio necesitara un plazo mínimo de venta.
+
+**Response** de `POST /eventos` (`201`) y de cada elemento de `GET /eventos`.
+
+| Campo | Tipo | Descripción |
+| --- | --- | --- |
+| `id` | UUID | Identificador del evento |
+| `nombre` | texto | |
+| `fecha` | fecha y hora | |
+| `venue` | texto | |
+| `capacidad` | entero | Boletos totales |
+| `precio` | decimal | Precio por boleto |
+| `boletosDisponibles` | entero | Boletos que se pueden reservar en este momento |
+
+**`boletosDisponibles`** cuenta los boletos `disponible` más los que están en `hold` con la reserva **vencida** (10 minutos). No cuenta los `en_pago` pasados de 5 minutos: se liberan cuando corre la tarea de expiración, de modo que el número es conservador y nunca promete boletos que no existen. Es un dato **informativo** (puede ir atrasado hasta el TTL del cache, 30 s): la reserva decide siempre contra la base de datos.
+
+### 3.3 Qué eventos lista `GET /eventos`
+
+**Decisión.** Lista los eventos cuya `fecha` aún no pasó, **tengan o no boletos disponibles**. Un evento agotado se muestra con `boletosDisponibles: 0`.
+
+**Razonamiento.** Los holds expiran, así que un evento agotado puede volver a tener boletos. Si se ocultara, aparecería y desaparecería sin que el cliente entendiera por qué; mostrarlo con `0` refleja el estado real.
+
+**Alternativa descartada.** Un filtro por parámetro (por ejemplo, incluir pasados o solo con disponibilidad). Es útil, pero queda fuera del alcance del proyecto. Se revisaría si hubiera un cliente que necesitara el histórico.
+
+**Reglas al reservar** (el listado no basta: se valida siempre contra la base de datos):
+
+- El evento no existe: se rechaza.
+- El evento ya pasó: se rechaza.
+- No hay disponibilidad suficiente: `409` indicando cuántos quedan.
+
+Los códigos exactos de los dos primeros casos se deciden en el paso 4.
+
+**Se propaga a** T10, T12 y T13 del backlog y a RF-02 del spec (al terminar el diseño de la API).
+
 ## Decisiones pendientes
 
-- Formato del dinero en JSON (paso 5).
-- Paginación de `GET /eventos` y su efecto sobre la búsqueda del evento de una reserva (paso 5).
+- Formato del dinero en JSON; en los ejemplos se usa una cadena (`"750.00"`) (paso 5).
+- Orden y paginación de `GET /eventos`, y su efecto sobre la búsqueda del evento de una reserva (paso 5).
+- Código de respuesta para un `eventoId` inexistente o de un evento pasado (paso 4).
+- Contrato del request de `POST /reservas`.
