@@ -1,6 +1,6 @@
 # Diseño del sistema - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-12 · Estado: diseñado, sin implementar*
 
 ## 1. Contexto y objetivos
 
@@ -77,9 +77,9 @@ Decisiones sobre el modelo:
 
 | Endpoint | Acceso | Respuestas principales |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | 201; 400 si los datos son inválidos o la capacidad supera el límite |
-| `GET /eventos` | Público | 200 |
-| `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
+| `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y sin `Location`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
+| `GET /eventos` | Público | 200; lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
+| `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; el evento inexistente o pasado se rechaza (código en el [diseño de la API](05-api-design.md)) |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
 | `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
 
@@ -90,6 +90,7 @@ Reglas:
 - **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md).
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
 
 ## 5. Flujos principales
@@ -111,10 +112,13 @@ Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el result
 4. Valida los datos (1 a 3)         -> 400
 5. En UNA transacción:
      expira la reserva vencida del comprador, si la hay
+     si ya tiene una en curso       -> 200 con ella (misma cantidad) o 409 (otra)
+     comprueba que el evento exista y no haya pasado
      toma los boletos libres        -> 409 si no alcanzan
-     crea la reserva                -> 409 si ya tiene una en curso
+     crea la reserva                -> si el índice la rechaza por una carrera,
+                                       deshace y repite la comprobación anterior
 6. Después del commit, invalida el cache
-<- 201 con el id de la reserva
+<- 201 con la reserva (200 si era un reintento)
 ```
 
 Se rechaza primero lo barato, antes de tocar la base de datos.
@@ -171,7 +175,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** Dos peticiones simultáneas del mismo comprador. `SKIP LOCKED` no ayuda: bloquea filas existentes y aquí aún no hay ninguna.
 
-**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md).
+**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador y se busca su reserva en curso: si la cantidad coincide se devuelve (`200`, un reintento) y si difiere se responde `409`. La búsqueda va **antes** de tomar boletos: si fuera después, un reintento con pocos boletos restantes recibiría un `409` de "no alcanzan" en lugar de su reserva. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md) y el [diseño de la API](05-api-design.md#reintento-de-post-reservas).
 
 **Alternativa descartada.** Consulta previa o trigger: ninguno ve la fila no confirmada de otra transacción.
 
@@ -227,6 +231,8 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | Control en la base de datos | `synchronized` | Funciona con varias instancias | La lógica depende de la base | La fuente de verdad cambiara de sistema |
 | `SKIP LOCKED` | Bloqueo optimista o con espera | Poca espera con mucha competencia | Algún 409 evitable | Se eligieran butacas concretas |
 | Índice único parcial | Consulta previa o trigger | La unicidad queda garantizada | Expirar antes de insertar | La regla permitiera varias reservas |
+| Clave natural (comprador, evento) para reintentar la reserva | Header `Idempotency-Key` | Sin guardar claves ni definir su vigencia | No distingue un reintento de una segunda petición con la misma cantidad | Un cliente no pudiera apoyarse en esa pareja |
+| Listar los eventos agotados con disponibilidad 0 | Ocultarlos | El evento no aparece y desaparece cuando expiran holds | Listado algo más largo | Hubiera muchos eventos agotados que filtrar |
 | Expiración al consultar y reservar | Depender solo de la tarea | Correcto aunque la app haya dormido | Consultas más complejas | Afectara el rendimiento |
 | Cache con TTL de 30 s | Sin cache o TTL largo | Menos carga en la base | Datos algo atrasados | La medición mostrara que no ayuda |
 | Consulta pública | Exigir sesión | La demo se ve sin registrarse | Más expuesta a abuso | Los datos fueran sensibles |
