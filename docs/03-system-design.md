@@ -255,3 +255,6 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | [0004](adr/0004-transactional-outbox.md) | Transactional Outbox para publicar mensajes |
 | [0005](adr/0005-404-en-recursos-ajenos.md) | `404` ante recursos ajenos |
 | [0006](adr/0006-rate-limit-en-memoria.md) | Rate limit en memoria |
+| [0007](adr/0007-fk-en-boleto-hacia-reserva.md) | Relacionar el boleto con su reserva mediante una clave foránea en el boleto |
+| [0008](adr/0008-actualizaciones-condicionales-con-plazo.md) | Actualizaciones condicionales con el plazo en el `WHERE` |
+| [0009](adr/0009-comprador-sin-tabla-propia.md) | Comprador identificado por el token, sin tabla propia |
