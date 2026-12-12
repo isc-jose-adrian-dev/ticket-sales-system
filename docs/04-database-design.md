@@ -51,9 +51,9 @@ erDiagram
 
 ### Decisiones
 
-- **La relación vive en el boleto (`boleto.reserva_id`), sin tabla intermedia.** El estado que decide la concurrencia queda en la misma fila que se bloquea. No hace falta historial: los boletos son intercambiables y la reserva conserva `cantidad`. Se revisaría si hubiera butacas numeradas o reembolsos parciales.
+- **La relación vive en el boleto (`boleto.reserva_id`), sin tabla intermedia.** El estado que decide la concurrencia queda en la misma fila que se bloquea. No hace falta historial: los boletos son intercambiables y la reserva conserva `cantidad`. Se revisaría si hubiera butacas numeradas o reembolsos parciales. Ver [ADR-0007](adr/0007-fk-en-boleto-hacia-reserva.md).
 - **La reserva guarda el `importe` total.** Es un hecho histórico: si el precio del evento cambiara, lo cobrado y lo que haya que reembolsar no deben cambiar. El desglose por boleto queda fuera de alcance porque no hay descuentos.
-- **No hay tabla de compradores.** La reserva guarda `comprador_id`, el `sub` del token de Keycloak. El sistema no tiene datos propios del comprador. Se pierde la integridad referencial y, si se recreara el realm, las reservas anteriores quedarían huérfanas. Si hiciera falta correo o perfil, se agregaría con una migración.
+- **No hay tabla de compradores.** La reserva guarda `comprador_id`, el `sub` del token de Keycloak. El sistema no tiene datos propios del comprador. Se pierde la integridad referencial y, si se recreara el realm, las reservas anteriores quedarían huérfanas. Si hiciera falta correo o perfil, se agregaría con una migración. Ver [ADR-0009](adr/0009-comprador-sin-tabla-propia.md).
 
 ## 3. Modelo lógico
 
@@ -177,7 +177,7 @@ Aislamiento `READ COMMITTED`, el predeterminado de PostgreSQL. La seguridad la d
 
 ### Cambios de estado de una reserva
 
-Cada transición es una **actualización condicional**: el `WHERE` incluye el estado de origen y el plazo, y se revisan las filas modificadas. Se descartaron leer y después escribir (el último gana) y el bloqueo optimista con `version` (obliga a capturar y reintentar).
+Cada transición es una **actualización condicional**: el `WHERE` incluye el estado de origen y el plazo, y se revisan las filas modificadas ([ADR-0008](adr/0008-actualizaciones-condicionales-con-plazo.md)). Se descartaron leer y después escribir (el último gana) y el bloqueo optimista con `version` (obliga a capturar y reintentar).
 
 | Transición | Condición | Si modifica 0 filas |
 | --- | --- | --- |
