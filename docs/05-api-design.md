@@ -63,6 +63,8 @@ Las URIs usan sustantivos en plural y en español, como en el resto del proyecto
 - **Misma cantidad:** es un reintento. Responde `200` con la reserva existente, el mismo cuerpo y el mismo `Location` que la primera vez. Se usa `200` y no `201` porque no se creó nada nuevo; el cliente debe tratar ambos como éxito.
 - **Distinta cantidad:** la intención cambió, ya no es un reintento. Responde `409` e incluye el id de la reserva existente. Devolver la existente haría creer al cliente que su nueva petición se cumplió.
 
+**Orden de las comprobaciones.** La reserva en curso se busca **antes** de tomar boletos. Si fuera después, un reintento cuando quedan menos boletos que `cantidad` (porque la reserva original ya los apartó) recibiría un `409` de "no alcanzan" en lugar de su reserva. Si dos peticiones del mismo comprador compiten, el índice rechaza a la segunda; esa transacción se deshace y repite la búsqueda, que ahora encuentra la reserva ganadora.
+
 **Alternativa descartada.** Un header `Idempotency-Key` enviado por el cliente es la solución estándar y más exacta, pero exige guardar claves, definir su vigencia y manejar su concurrencia. Aquí la clave natural ya existe en el modelo y cubre el caso, con menos piezas.
 
 **Costo.** No distingue un reintento de una segunda petición deliberada con la misma cantidad, pero ambos producen el mismo efecto: el comprador ya tiene esa reserva.
@@ -163,7 +165,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 | `precio` | decimal | Precio por boleto |
 | `boletosDisponibles` | entero | Boletos que se pueden reservar en este momento |
 
-**`boletosDisponibles`** cuenta los boletos `disponible` más los que están en `hold` con la reserva **vencida** (10 minutos). No cuenta los `en_pago` pasados de 5 minutos: se liberan cuando corre la tarea de expiración, de modo que el número es conservador y nunca promete boletos que no existen. Es un dato **informativo** (puede ir atrasado hasta el TTL del cache, 30 s): la reserva decide siempre contra la base de datos.
+**`boletosDisponibles`** usa la definición única del [diseño de base de datos](04-database-design.md#qué-cuenta-como-boleto-disponible): los boletos `disponible`, los que están en `hold` con la reserva vencida (10 minutos) y los que están en `en_pago` con más de 5 minutos sin respuesta. Mientras no exista el estado `en_pago` (T16 y T17), solo cuentan los dos primeros. Es un dato **informativo** (puede ir atrasado hasta el TTL del cache, 30 s): la reserva decide siempre contra la base de datos.
 
 ### 3.3 Qué eventos lista `GET /eventos`
 
@@ -181,7 +183,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 
 Los códigos exactos de los dos primeros casos se deciden en el paso 4.
 
-**Se propaga a** T10, T12 y T13 del backlog y a RF-02 del spec (al terminar el diseño de la API).
+**Propagado** el 2026-12-12 a RF-01, RF-02 y RF-03 del spec y a T10, T12 y T13 del backlog.
 
 ## Decisiones pendientes
 
