@@ -79,6 +79,49 @@ No hay una clave natural (dos eventos pueden compartir nombre y fecha), así que
 
 **Se revisaría si** apareciera un cliente que necesitara consultar un evento individual.
 
+## 3. Contratos
+
+**Criterio.** El contrato de respuesta lo decide lo que el cliente necesita para actuar, no lo que existe en la base de datos. Tres reglas: no se filtran datos internos; cada campo es una promesa que después no se puede retirar sin romper clientes; y los nombres del contrato no tienen por qué ser los de las columnas, para que el esquema pueda cambiar sin que el cliente lo note.
+
+### 3.1 Reserva
+
+Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
+
+| Campo | Tipo | Descripción |
+| --- | --- | --- |
+| `id` | UUID | Identificador de la reserva |
+| `eventoId` | UUID | Evento al que pertenece |
+| `estado` | texto | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, calculado al leer |
+| `cantidad` | entero | Boletos reservados (de 1 a 3) |
+| `importe` | decimal | Total de la reserva (formato por definir en el paso 5) |
+| `venceEn` | fecha y hora | Plazo vigente; `null` en los estados finales |
+
+```json
+{
+  "id": "0192f3c4-...",
+  "eventoId": "0192f3a1-...",
+  "estado": "activa",
+  "cantidad": 2,
+  "importe": "1500.00",
+  "venceEn": "2026-12-12T18:10:00Z"
+}
+```
+
+**`venceEn` es el plazo vigente.** En `activa` son los 10 minutos del hold; en `en_pago`, los 5 minutos del pago. En ambos estados el cliente se hace la misma pregunta ("¿cuánto tiempo tengo?"), así que un solo campo le da un solo contador. Se calcula al leer, igual que `estado`, sin modificar datos. En `pagada`, `rechazada`, `expirada` y `requiere_reembolso` no hay plazo que contar y vale `null`.
+
+**Se nombró `venceEn` y no `expira_en`** para que el cliente no asuma que siempre son los 10 minutos del hold: el nombre expresa el plazo vigente y no una columna.
+
+**Campos que no se exponen:**
+
+| Campo | Motivo |
+| --- | --- |
+| `comprador_id` | Redundante: el token ya dice quién consulta y solo el dueño puede ver la reserva |
+| `pago_solicitado_en` | Detalle de implementación; al comprador le importa cuándo vence su plazo, no cuándo lo solicitó |
+| `clave_idempotencia` | Interna: el cliente no toma decisiones con ella |
+
+**Solo `eventoId`, sin datos del evento.** Copiar el nombre o la descripción obligaría a un `JOIN` en cada consulta y ataría el contrato de la reserva a la forma del evento. El costo es que el cliente debe buscar el evento en `GET /eventos`, y con paginación el evento podría no estar en la primera página. Se revisaría si ese costo se vuelve un problema real para algún cliente.
+
 ## Decisiones pendientes
 
-- Ninguna por ahora.
+- Formato del dinero en JSON (paso 5).
+- Paginación de `GET /eventos` y su efecto sobre la búsqueda del evento de una reserva (paso 5).
