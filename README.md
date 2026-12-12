@@ -124,5 +124,6 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 
 - [Especificación técnica](docs/01-spec.md)
 - [Diseño del sistema](docs/03-system-design.md)
+- [Diseño de base de datos](docs/04-database-design.md)
 - [Decisiones de arquitectura (ADRs)](docs/adr/)
 - [Backlog de tareas](docs/02-backlog-tasks.md)
