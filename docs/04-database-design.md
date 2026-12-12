@@ -9,8 +9,8 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | ID | Operación | Origen | Lee / escribe | Frecuencia | Garantía que necesita |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Crear un evento y sus boletos | `POST /eventos` | Inserta 1 evento y N boletos | Muy baja | Atómica: no existe un evento a medias |
-| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee eventos y cuenta boletos disponibles por evento | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
-| A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
+| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee los eventos que no han pasado (`fecha` posterior a ahora) y cuenta boletos disponibles por evento | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
+| A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, busca su reserva en curso (un reintento la recibe de vuelta), comprueba que el evento exista y no haya pasado, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
 | A4 | Contar los boletos que quedan | Respuesta `409` de `POST /reservas` | Cuenta boletos disponibles de un evento | Baja | Informativa: puede cambiar al instante siguiente |
 | A5 | Solicitar el pago | `POST /reservas/{id}/pago` | Lee la reserva; actualiza reserva y boletos e inserta en el outbox | Media | Atómica; solo el dueño y con la reserva vigente |
 | A6 | Publicar mensajes pendientes | Publicador del outbox | Lee los mensajes sin publicar y los marca como publicados | Periódica | No perder mensajes; puede haber duplicados |
@@ -145,6 +145,7 @@ Las restricciones llevan nombre para que la aplicación pueda reconocer cuál se
 | Regla | Quién la protege | Por qué |
 | --- | --- | --- |
 | Capacidad máxima de 1,000 boletos por evento (configurable) | Validación de la API (`400`) | Es un límite por recursos gratuitos, no una regla de negocio |
+| La `fecha` de un evento es posterior al momento de su creación | Validación de la API (`400`) | Depende del reloj; un `CHECK` solo se evalúa al escribir |
 | Los boletos de un evento no superan su capacidad | Transacción de creación y pruebas | Cruza varias filas; exigiría triggers |
 | Una reserva en curso tiene tantos boletos como `cantidad` | Transacción de reserva y pruebas | Igual que la anterior |
 | Un `hold` vencido cuenta como disponible | Consultas | Depende del tiempo y de otra tabla; un `CHECK` solo se evalúa al escribir |
@@ -173,7 +174,7 @@ Aislamiento `READ COMMITTED`, el predeterminado de PostgreSQL. La seguridad la d
 
 ### Tomar boletos (A3)
 
-`SELECT ... FOR UPDATE SKIP LOCKED` sobre las filas de `boleto` ([ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md)), y `uq_reserva_en_curso` contra dos peticiones del mismo comprador.
+`SELECT ... FOR UPDATE SKIP LOCKED` sobre las filas de `boleto` ([ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md)), y `uq_reserva_en_curso` contra dos peticiones del mismo comprador. Antes de tomar boletos se busca la reserva en curso del comprador, para que un reintento la reciba de vuelta; si el índice rechaza la inserción por una carrera, se deshace la transacción y se repite esa búsqueda, que ahora sí la encuentra.
 
 ### Cambios de estado de una reserva
 
@@ -236,4 +237,4 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Pendiente para la fase de diseño de la API
 
-- Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago` (pregunta 2 del [diseño](03-system-design.md#8-riesgos-y-preguntas-abiertas)). El esquema lo soporta: la actualización condicional modifica 0 filas.
+- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** `202` con el mismo `Location`, sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta: la actualización condicional modifica 0 filas.
