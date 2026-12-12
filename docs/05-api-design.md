@@ -40,6 +40,37 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 
 **Frontera.** Si la reserva está `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, la solicitud ya no tiene sentido y responde `409`.
 
+## 2. Operaciones
+
+**Criterio.** Para cada operación: ¿es segura (no modifica nada)?, ¿es idempotente (repetirla da el mismo resultado)? y, sobre todo, **¿qué pasa si el cliente la repite sin saber si la primera llegó?** En producción las conexiones se cortan; el cliente reintenta a ciegas.
+
+| Operación | Método y URI | Segura | Idempotente | Éxito |
+| --- | --- | --- | --- | --- |
+| Crear evento | `POST /eventos` | No | No | `201` |
+| Consultar eventos | `GET /eventos` | Sí | Sí | `200` |
+| Reservar | `POST /reservas` | No | Sí, por clave natural | `201` la primera vez, `200` en un reintento, con `Location` |
+| Consultar reserva | `GET /reservas/{id}` | Sí | Sí | `200` |
+| Solicitar pago | `POST /reservas/{id}/pago` | No | Sí, si ya está en `en_pago` | `202` con `Location` hacia la reserva |
+
+Las URIs usan sustantivos en plural y en español, como en el resto del proyecto; la acción la expresa el método HTTP.
+
+### Reintento de `POST /reservas`
+
+**Problema.** El servidor crea la reserva, pero la respuesta `201` se pierde. El cliente reintenta, el índice único parcial ([ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md)) lo rechaza con `409` y el comprador se queda con una reserva cuyo id nunca recibió.
+
+**Decisión.** La pareja (comprador, evento) funciona como **clave natural de idempotencia**. Si el comprador ya tiene una reserva en curso para ese evento:
+
+- **Misma cantidad:** es un reintento. Responde `200` con la reserva existente, el mismo cuerpo y el mismo `Location` que la primera vez. Se usa `200` y no `201` porque no se creó nada nuevo; el cliente debe tratar ambos como éxito.
+- **Distinta cantidad:** la intención cambió, ya no es un reintento. Responde `409` e incluye el id de la reserva existente. Devolver la existente haría creer al cliente que su nueva petición se cumplió.
+
+**Alternativa descartada.** Un header `Idempotency-Key` enviado por el cliente es la solución estándar y más exacta, pero exige guardar claves, definir su vigencia y manejar su concurrencia. Aquí la clave natural ya existe en el modelo y cubre el caso, con menos piezas.
+
+**Costo.** No distingue un reintento de una segunda petición deliberada con la misma cantidad, pero ambos producen el mismo efecto: el comprador ya tiene esa reserva.
+
+### Reintento de `POST /eventos`
+
+No hay una clave natural (dos eventos pueden compartir nombre y fecha), así que un reintento puede crear un evento duplicado. Se acepta: es una operación del organizador, poco frecuente y de bajo impacto, y el límite de 1,000 boletos acota el daño.
+
 ## Decisiones pendientes
 
-- Idempotencia de `POST /reservas` ante un reintento del cliente (paso 2).
+- `Location` de `POST /eventos`: no existe un `GET /eventos/{id}` al que apuntar.
