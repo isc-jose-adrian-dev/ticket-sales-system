@@ -87,6 +87,7 @@ Reglas:
 
 - **La identidad sale del token**, nunca del cuerpo. `POST /reservas` recibe solo `eventoId` y `cantidad`; si recibiera el comprador, cualquiera podría reservar a nombre de otro.
 - **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
+- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.

@@ -212,3 +212,28 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
 
 La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
+
+## 8. Prueba en papel
+
+Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea de expiración no corre.
+
+1. **9:50** - Ana reserva 2 boletos; su reserva vence a las 10:00.
+2. **9:55** - Render suspende la aplicación.
+3. **10:20** - Bruno reserva y obtiene esos 2 boletos.
+4. **10:21** - Ana consulta su reserva.
+5. **10:22** - Ana solicita el pago.
+
+| Paso | Estado de los datos | Resultado |
+| --- | --- | --- |
+| 3 | La reserva de Ana sigue `activa`, sin boletos; los boletos pasan a `hold` con la reserva de Bruno | Correcto |
+| 4 | La reserva de Ana sigue `activa` en la base | **Hallazgo 1** |
+| 5 | La actualización condicional (`activa` y dentro de `expira_en`) modifica 0 filas | `409`. Además, los boletos de Ana ya no son suyos, así que la regla de contar filas también lo detendría |
+
+### Hallazgos
+
+1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
+2. **La liberación filtra por `reserva_id`.** La tarea de expiración libera los boletos de una reserva con `WHERE reserva_id = ?` y nunca por evento, para no tocar los que otro comprador ya tomó.
+
+### Pendiente para la fase de diseño de la API
+
+- Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago` (pregunta 2 del [diseño](03-system-design.md#8-riesgos-y-preguntas-abiertas)). El esquema lo soporta: la actualización condicional modifica 0 filas.
