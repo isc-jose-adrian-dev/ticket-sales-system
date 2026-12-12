@@ -81,7 +81,7 @@ Decisiones sobre el modelo:
 | `GET /eventos` | Público | 200 |
 | `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
 
 Reglas:
 
@@ -239,7 +239,7 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 ## 8. Riesgos y preguntas abiertas
 
 1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
-2. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
+2. ~~**Pago solicitado dos veces**~~ **(resuelto):** si la reserva ya está en `en_pago`, `POST /reservas/{id}/pago` responde `202` con el mismo `Location` sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
 3. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
 4. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
 5. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
