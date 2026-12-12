@@ -69,8 +69,16 @@ Las URIs usan sustantivos en plural y en español, como en el resto del proyecto
 
 ### Reintento de `POST /eventos`
 
-No hay una clave natural (dos eventos pueden compartir nombre y fecha), así que un reintento puede crear un evento duplicado. Se acepta: es una operación del organizador, poco frecuente y de bajo impacto, y el límite de 1,000 boletos acota el daño.
+No hay una clave natural (dos eventos pueden compartir nombre y fecha), así que un reintento **crea un segundo evento, con otro id**. Se acepta: es una operación del organizador, poco frecuente y de bajo impacto, y el límite de 1,000 boletos acota el daño. El cuerpo de la respuesta incluye el id, de modo que el organizador puede notar el duplicado, que también aparece en `GET /eventos`.
+
+### `Location` de `POST /eventos`
+
+**Problema.** Las respuestas `201` apuntan con `Location` al recurso creado, pero no existe `GET /eventos/{id}`.
+
+**Decisión.** `POST /eventos` **no devuelve `Location`**: responde `201` con el evento creado en el cuerpo, id incluido. No se agrega `GET /eventos/{id}`, porque el organizador no tiene nada que leer por separado y todo lo que se expone se vuelve contrato (criterio del paso 1).
+
+**Se revisaría si** apareciera un cliente que necesitara consultar un evento individual.
 
 ## Decisiones pendientes
 
-- `Location` de `POST /eventos`: no existe un `GET /eventos/{id}` al que apuntar.
+- Ninguna por ahora.
