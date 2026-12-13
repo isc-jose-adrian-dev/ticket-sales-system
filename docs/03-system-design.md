@@ -90,6 +90,7 @@ Reglas:
 - **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero).
 - **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md).
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
 

@@ -105,7 +105,7 @@ Tablas y columnas en `snake_case` y en singular. Las restricciones y los índice
 ### Decisiones
 
 - **Claves.** `UUID` versión 7, generado por la aplicación, en lo que viaja por la API (`evento`, `reserva`). `BIGINT` en las tablas internas. El UUID dificulta adivinar ids, pero el acceso se controla validando al dueño.
-- **Dinero.** `NUMERIC`, exacto; en Java, `BigDecimal`. Se descartó el punto flotante por impreciso y los enteros en centavos por el riesgo de olvidar la conversión.
+- **Dinero.** `NUMERIC`, exacto; en Java, `BigDecimal`. Se descartó el punto flotante por impreciso y los enteros en centavos por el riesgo de olvidar la conversión. La moneda es siempre MXN y no se guarda en una columna; en la API los montos viajan como número decimal con dos decimales (ver el [diseño de la API](05-api-design.md#51-dinero)).
 - **Fechas.** `TIMESTAMPTZ`, que representa un instante sin depender de la zona horaria de cada máquina; en Java, `Instant`.
 - **Estados.** `VARCHAR` con `CHECK`. Los define el código, así que una tabla catálogo no evitaría desplegar y un `ENUM` de PostgreSQL no permite quitar valores.
 - **Redundancias deliberadas.** `reserva.cantidad` y `reserva.evento_id` podrían deducirse de sus boletos mientras los tiene, pero deben conservarse cuando se liberan.

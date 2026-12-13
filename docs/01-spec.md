@@ -48,7 +48,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 
 | ID | Requisito |
 | --- | --- |
-| RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio; al crearlo se generan, en la misma transacción, tantos boletos como su capacidad. La capacidad y el precio deben ser mayores que cero (no hay eventos gratuitos), y la capacidad no puede superar 1,000 boletos (límite por usar servicios gratuitos, configurable). La fecha debe ser posterior al momento de la creación |
+| RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio (en pesos mexicanos, MXN); al crearlo se generan, en la misma transacción, tantos boletos como su capacidad. La capacidad y el precio deben ser mayores que cero (no hay eventos gratuitos), y la capacidad no puede superar 1,000 boletos (límite por usar servicios gratuitos, configurable). La fecha debe ser posterior al momento de la creación |
 | RF-02 | Cualquier visitante, sin autenticarse, puede consultar los eventos que aún no han pasado y su disponibilidad de boletos; un evento agotado se sigue mostrando, con disponibilidad 0 |
 | RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad (de 1 a 3 por reserva); el evento debe existir y no haber pasado |
 | RF-04 | El sistema crea una reserva con un hold temporal sobre los boletos, que dejan de estar disponibles para otros compradores. Es todo o nada: si no hay suficientes, no se aparta ninguno y la respuesta indica cuántos quedan |
