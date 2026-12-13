@@ -49,7 +49,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | ID | Requisito |
 | --- | --- |
 | RF-01 | El organizador puede crear un evento con nombre, fecha, venue, capacidad y precio (en pesos mexicanos, MXN); al crearlo se generan, en la misma transacción, tantos boletos como su capacidad. La capacidad y el precio deben ser mayores que cero (no hay eventos gratuitos), y la capacidad no puede superar 1,000 boletos (límite por usar servicios gratuitos, configurable). La fecha debe ser posterior al momento de la creación |
-| RF-02 | Cualquier visitante, sin autenticarse, puede consultar los eventos que aún no han pasado y su disponibilidad de boletos; un evento agotado se sigue mostrando, con disponibilidad 0 |
+| RF-02 | Cualquier visitante, sin autenticarse, puede consultar los eventos que aún no han pasado y su disponibilidad de boletos; un evento agotado se sigue mostrando, con disponibilidad 0. El listado se entrega por páginas, ordenado por fecha, y cualquier evento (incluso uno ya pasado) puede consultarse por su id |
 | RF-03 | El comprador puede solicitar la reserva de uno o más boletos de un mismo evento, indicando la cantidad (de 1 a 3 por reserva); el evento debe existir y no haber pasado |
 | RF-04 | El sistema crea una reserva con un hold temporal sobre los boletos, que dejan de estar disponibles para otros compradores. Es todo o nada: si no hay suficientes, no se aparta ninguno y la respuesta indica cuántos quedan |
 | RF-05 | El hold expira automáticamente si no se solicita el pago dentro de 10 minutos (según el reloj del servidor), liberando el boleto |
@@ -89,7 +89,7 @@ El diagrama completo, la autenticación, la demo pública y las decisiones de di
 
 ## Interfaz de la API
 
-Cinco endpoints: crear evento, consultar eventos (público), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, validaciones y errores) en el [diseño de la API](05-api-design.md).
+Seis endpoints: crear evento, consultar eventos (listado paginado) y consultar un evento (ambos públicos), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, validaciones y errores) en el [diseño de la API](05-api-design.md).
 
 ## Modelo de datos (alto nivel)
 
