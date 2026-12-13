@@ -4,6 +4,8 @@
 
 Este documento define el **contrato** de la API antes de implementarla (design-first). Parte de la tabla de endpoints del [diseño del sistema](03-system-design.md#4-interfaz-de-la-api), la detalla y cierra sus preguntas abiertas. Los requisitos están en la [especificación](01-spec.md) y el modelo de datos en el [diseño de base de datos](04-database-design.md).
 
+**Convención de rutas.** Todas cuelgan de `/v1`. En este documento y en los demás se escriben sin el prefijo: `POST /eventos` es `POST /v1/eventos`. Ver [5.2](#52-versionado).
+
 Proceso seguido:
 
 1. Recursos
@@ -343,6 +345,39 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 
 **Alternativas descartadas.** Cadena decimal (obliga al cliente a convertir) y entero en centavos (obliga a convertir en ambos extremos y se lee mal sin contexto).
 
+### 5.2 Versionado
+
+**Decisión.** Todas las rutas cuelgan de `/v1`, y los `Location` incluyen el prefijo. La documentación interactiva (Swagger UI) y las rutas operativas (salud) quedan fuera de él.
+
+**Razonamiento.** Es barato ahora y caro después: hoy es un prefijo; cuando ya haya clientes usando `/eventos`, agregarlo obliga a mantener las rutas viejas o a romperlas.
+
+**Dónde va.** En la URL y no en una cabecera (`Accept`). La versión en la URL es visible en Swagger y en los logs, se prueba desde un navegador y se enruta o se cachea sin interpretar cabeceras. La versión en cabecera es más pura, pero invisible.
+
+**Qué obliga a una `v2`.**
+
+| No rompe a los clientes (sigue en `v1`) | Rompe a los clientes (exige `v2`) |
+| --- | --- |
+| Agregar un endpoint | Quitar o renombrar un campo |
+| Agregar un campo opcional a una respuesta | Cambiar el tipo o el significado de un campo |
+| Agregar un campo opcional a una petición | Hacer obligatorio un campo de la petición |
+| Agregar un `codigo` de error | Cambiar el código HTTP de una condición |
+
+**Contrato con los clientes.** Deben ignorar los campos que no conozcan y tratar un `estado` o un `codigo` desconocido como un error genérico de su clase. Sin esa regla, agregar un valor sería también un cambio que rompe.
+
+**Costo.** Cada ruta, cada `Location` y cada regla de seguridad o de límite de peticiones lleva el prefijo. No se prepara una `v2`: solo se paga el prefijo.
+
+### 5.3 Fechas, nombres y formato
+
+**Fechas.** Son instantes en ISO 8601 (`2026-12-12T18:10:00Z`). Las respuestas van **siempre en UTC**, con `Z`. Las peticiones aceptan cualquier desfase (`2027-03-20T20:00:00-06:00`), que el servidor convierte a UTC; una fecha **sin zona horaria** responde `400`, porque no dice de dónde es la hora. Es el mismo criterio de la base de datos (`TIMESTAMPTZ`, `Instant`): un instante no depende de una zona, y la zona es asunto de presentación del cliente. Hay que probar que se acepta con desfase y se rechaza sin zona.
+
+**Nombres.**
+
+- Campos JSON en `camelCase` (`eventoId`, `boletosDisponibles`).
+- Rutas en minúsculas, con sustantivos en plural y en español.
+- Valores de `estado` y de `codigo` en minúsculas con guion bajo (`en_pago`, `boletos_insuficientes`): son identificadores del dominio, no campos.
+
+**Formato.** JSON en UTF-8 (`application/json`) y, para los errores, `application/problem+json`.
+
 ## Decisiones pendientes
 
-- Versionado, formato de fechas y encabezados (resto del paso 5).
+- Seguridad en el contrato y contrato OpenAPI (pasos 6 y 7).
