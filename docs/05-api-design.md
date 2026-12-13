@@ -177,13 +177,116 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 
 **Reglas al reservar** (el listado no basta: se valida siempre contra la base de datos):
 
-- El evento no existe: se rechaza.
-- El evento ya pasó: se rechaza.
+- El evento no existe: `422`.
+- El evento ya pasó: `409`.
 - No hay disponibilidad suficiente: `409` indicando cuántos quedan.
 
-Los códigos exactos de los dos primeros casos se deciden en el paso 4.
+Los motivos de cada código están en la [sección 4](#4-errores).
 
 **Propagado** el 2026-12-12 a RF-01, RF-02 y RF-03 del spec y a T10, T12 y T13 del backlog.
+
+### 3.4 Request de `POST /reservas`
+
+| Campo | Tipo | Obligatorio | Validación |
+| --- | --- | --- | --- |
+| `eventoId` | UUID | Sí | Con formato de UUID |
+| `cantidad` | entero | Sí | De 1 a 3 (sin decimales) |
+
+```json
+{
+  "eventoId": "0192f3a1-...",
+  "cantidad": 2
+}
+```
+
+El comprador **no** se envía: sale del token. Si el cuerpo trae un campo que no pertenece al contrato, responde `400` indicando el campo, con el mismo criterio que en `POST /eventos`.
+
+## 4. Errores
+
+**Criterio.** El código HTTP responde a "¿qué debe hacer el cliente?", no a "¿dónde falló el servidor?". Y el cuerpo del error debe permitirle corregir su petición **sin leer el código del servidor**.
+
+### 4.1 Códigos de estado
+
+| Código | Significa | Qué hace el cliente |
+| --- | --- | --- |
+| `400` | La petición está mal construida: JSON ilegible, campo faltante o desconocido, tipo equivocado (`"dos"`, `2.5`), valor fuera de rango, UUID mal formado | Corregir la petición y reenviarla |
+| `401` | Sin token válido, o token vencido | Autenticarse de nuevo |
+| `403` | Token válido, pero sin el rol requerido | No puede; es otro tipo de usuario |
+| `404` | La reserva de la URL no existe **o es ajena** (la misma respuesta en ambos casos, [ADR-0005](adr/0005-404-en-recursos-ajenos.md)) | Revisar el id |
+| `409` | La petición es válida, pero el estado actual lo impide | Depende del código; ver abajo |
+| `422` | La petición está bien formada, pero apunta a algo que no existe | Elegir un recurso que exista |
+| `429` | Se superó el límite de peticiones; trae la cabecera `Retry-After` | Esperar ese tiempo |
+| `500` | Fallo interno | Reintentar más tarde; el error no es suyo |
+
+**`409` y `422` no se confunden.** `409` es para cuando la petición sería correcta en otro momento o con otro estado (agotado, evento pasado, reserva expirada). `422` es para cuando la referencia nunca podría cumplirse tal como se envió. El criterio práctico: ¿cambiaría la respuesta si el cliente reintentara más tarde? Un evento agotado puede volver a tener boletos; un evento inexistente no aparece solo.
+
+### 4.2 Formato del cuerpo
+
+Todo error usa el formato **Problem Details** ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457), `application/problem+json`), que Spring Boot soporta de forma nativa. Así los clientes tienen una sola forma de leer cualquier error.
+
+| Campo | Descripción |
+| --- | --- |
+| `status` | El código HTTP |
+| `title` | Frase estándar del código (por ejemplo, `Conflict`) |
+| `detail` | Frase en español para una persona. **No es para que el código la compare** |
+| `codigo` | Identificador estable del error (ver el catálogo). **El cliente decide con él**, no con `detail` |
+| `errores` | Solo en `400`: lista de `{ campo, mensaje }`, **con todos** los errores encontrados |
+| campos extra | Datos que el cliente necesita para actuar (ver el catálogo) |
+
+```json
+{
+  "status": 400,
+  "title": "Bad Request",
+  "codigo": "validacion",
+  "detail": "La petición tiene 2 errores de validación.",
+  "errores": [
+    { "campo": "eventoId", "mensaje": "debe ser un UUID válido" },
+    { "campo": "cantidad", "mensaje": "debe estar entre 1 y 3" }
+  ]
+}
+```
+
+```json
+{
+  "status": 409,
+  "title": "Conflict",
+  "codigo": "boletos_insuficientes",
+  "detail": "Solo quedan 2 boletos disponibles.",
+  "disponibles": 2
+}
+```
+
+### 4.3 Catálogo
+
+| Código HTTP | `codigo` | Cuándo | Campos extra |
+| --- | --- | --- | --- |
+| `400` | `validacion` | Cuerpo o parámetros inválidos (también un id de ruta que no es UUID) | `errores` |
+| `401` | `no_autenticado` | Sin token válido | — |
+| `403` | `sin_permiso` | Falta el rol requerido | — |
+| `404` | `reserva_no_encontrada` | La reserva no existe o es ajena | — |
+| `409` | `boletos_insuficientes` | No alcanzan los boletos pedidos | `disponibles` |
+| `409` | `reserva_en_curso` | Ya hay una reserva en curso para el evento con otra cantidad | `reservaId` |
+| `409` | `evento_pasado` | El evento ya pasó | — |
+| `409` | `reserva_no_pagable` | La reserva ya expiró o terminó (`pagada`, `rechazada`, `expirada`, `requiere_reembolso`) | — |
+| `422` | `evento_no_encontrado` | El `eventoId` no corresponde a ningún evento | — |
+| `429` | `limite_excedido` | Se superó el límite de peticiones | Cabecera `Retry-After` |
+| `500` | `error_interno` | Fallo no previsto | — |
+
+### 4.4 Orden de las comprobaciones
+
+```
+401 sin token  ->  429 límite  ->  403 rol  ->  400 forma (TODOS los errores)  ->  422 / 409 estado (de uno en uno)
+```
+
+Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422` y `409` solo pueden evaluarse cuando la forma es válida (no se puede buscar un evento con un `eventoId` que no es UUID), por eso aparecen de uno en uno.
+
+### 4.5 Decisiones
+
+- **Todos los errores de validación en una sola respuesta.** Cada reenvío que se ahorra el cliente es una ida y vuelta menos. El costo es mínimo: la validación ya recolecta todas las violaciones.
+- **El cliente decide con `codigo`, nunca con `detail`.** El texto puede mejorarse o traducirse sin romper a nadie; el código es parte del contrato.
+- **Sin detalles internos.** El cuerpo nunca incluye trazas, nombres de restricciones (`uq_reserva_en_curso`) ni consultas. Un `500` solo dice que falló algo interno; el detalle va al log.
+- **Un `404` idéntico para la reserva inexistente y la ajena**, para no revelar qué ids existen.
+- **`type` se deja en `about:blank`**, el valor por defecto de la RFC, y la identificación del error la lleva `codigo`. Un `type` con una URL de documentación obligaría a mantener páginas por cada error. Se revisaría si la API tuviera una documentación pública por tipo de error.
 
 ## 5. Convenciones transversales
 
@@ -204,5 +307,4 @@ Los códigos exactos de los dos primeros casos se deciden en el paso 4.
 ## Decisiones pendientes
 
 - Orden y paginación de `GET /eventos`, y su efecto sobre la búsqueda del evento de una reserva (paso 5).
-- Código de respuesta para un `eventoId` inexistente o de un evento pasado (paso 4).
-- Contrato del request de `POST /reservas`.
+- Versionado, formato de fechas y encabezados (resto del paso 5).
