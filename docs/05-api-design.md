@@ -46,8 +46,9 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 
 | Operación | Método y URI | Segura | Idempotente | Éxito |
 | --- | --- | --- | --- | --- |
-| Crear evento | `POST /eventos` | No | No | `201` |
-| Consultar eventos | `GET /eventos` | Sí | Sí | `200` |
+| Crear evento | `POST /eventos` | No | No | `201` con `Location` hacia el evento |
+| Consultar eventos | `GET /eventos` | Sí | Sí | `200`, una página a la vez |
+| Consultar un evento | `GET /eventos/{id}` | Sí | Sí | `200` |
 | Reservar | `POST /reservas` | No | Sí, por clave natural | `201` la primera vez, `200` en un reintento, con `Location` |
 | Consultar reserva | `GET /reservas/{id}` | Sí | Sí | `200` |
 | Solicitar pago | `POST /reservas/{id}/pago` | No | Sí, si ya está en `en_pago` | `202` con `Location` hacia la reserva |
@@ -75,11 +76,11 @@ No hay una clave natural (dos eventos pueden compartir nombre y fecha), así que
 
 ### `Location` de `POST /eventos`
 
-**Problema.** Las respuestas `201` apuntan con `Location` al recurso creado, pero no existe `GET /eventos/{id}`.
+**Problema.** Las respuestas `201` apuntan con `Location` al recurso creado, y el primer diseño no incluía `GET /eventos/{id}`.
 
-**Decisión.** `POST /eventos` **no devuelve `Location`**: responde `201` con el evento creado en el cuerpo, id incluido. No se agrega `GET /eventos/{id}`, porque el organizador no tiene nada que leer por separado y todo lo que se expone se vuelve contrato (criterio del paso 1).
+**Decisión.** `POST /eventos` responde `201` con el evento creado en el cuerpo, id incluido, y `Location` hacia `/eventos/{id}`.
 
-**Se revisaría si** apareciera un cliente que necesitara consultar un evento individual.
+**Historia de la decisión.** Primero se descartó el endpoint y se quitó el `Location`, porque el organizador no tenía nada que leer por separado, y se dejó escrito que se revisaría si apareciera un cliente que necesitara consultar un evento individual. Ese cliente apareció al decidir la paginación: con un listado por cursor no se puede buscar un evento por id, y el comprador que consulta su reserva necesita saber de qué evento es. La decisión se revisó porque su supuesto dejó de ser cierto.
 
 ## 3. Contratos
 
@@ -121,7 +122,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 | `pago_solicitado_en` | Detalle de implementación; al comprador le importa cuándo vence su plazo, no cuándo lo solicitó |
 | `clave_idempotencia` | Interna: el cliente no toma decisiones con ella |
 
-**Solo `eventoId`, sin datos del evento.** Copiar el nombre o la descripción obligaría a un `JOIN` en cada consulta y ataría el contrato de la reserva a la forma del evento. El costo es que el cliente debe buscar el evento en `GET /eventos`, y con paginación el evento podría no estar en la primera página. Se revisaría si ese costo se vuelve un problema real para algún cliente.
+**Solo `eventoId`, sin datos del evento.** Copiar el nombre o la descripción obligaría a un `JOIN` en cada consulta y ataría el contrato de la reserva a la forma del evento. El cliente obtiene el evento con `GET /eventos/{id}` (ver [3.3](#33-consulta-de-eventos)), que existe justamente para esto.
 
 ### 3.2 Evento
 
@@ -153,7 +154,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 
 **Alternativa descartada.** Exigir un mínimo de anticipación (por ejemplo, 3 días) para garantizar un plazo de venta. Es una regla de negocio que el spec no pide, exigiría un valor configurable y complicaría las pruebas. Se revisaría si el negocio necesitara un plazo mínimo de venta.
 
-**Response** de `POST /eventos` (`201`) y de cada elemento de `GET /eventos`.
+**Response** de `POST /eventos` (`201`), de `GET /eventos/{id}` y de cada elemento de `GET /eventos`.
 
 | Campo | Tipo | Descripción |
 | --- | --- | --- |
@@ -167,13 +168,15 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 
 **`boletosDisponibles`** usa la definición única del [diseño de base de datos](04-database-design.md#qué-cuenta-como-boleto-disponible): los boletos `disponible`, los que están en `hold` con la reserva vencida (10 minutos) y los que están en `en_pago` con más de 5 minutos sin respuesta. Mientras no exista el estado `en_pago` (T16 y T17), solo cuentan los dos primeros. Es un dato **informativo** (puede ir atrasado hasta el TTL del cache, 30 s): la reserva decide siempre contra la base de datos.
 
-### 3.3 Qué eventos lista `GET /eventos`
+### 3.3 Consulta de eventos
 
 **Decisión.** Lista los eventos cuya `fecha` aún no pasó, **tengan o no boletos disponibles**. Un evento agotado se muestra con `boletosDisponibles: 0`.
 
 **Razonamiento.** Los holds expiran, así que un evento agotado puede volver a tener boletos. Si se ocultara, aparecería y desaparecería sin que el cliente entendiera por qué; mostrarlo con `0` refleja el estado real.
 
 **Alternativa descartada.** Un filtro por parámetro (por ejemplo, incluir pasados o solo con disponibilidad). Es útil, pero queda fuera del alcance del proyecto. Se revisaría si hubiera un cliente que necesitara el histórico.
+
+**`GET /eventos/{id}`.** Devuelve un evento con el mismo contrato, **también si ya pasó**: el comprador debe poder ver de qué evento es una reserva antigua. Es público, como el listado. Un id que no existe responde `404` con `codigo: evento_no_encontrado`, y uno que no es un UUID, `400`. No usa cache por ahora (es una consulta por clave primaria); se revisaría si una medición lo pidiera.
 
 **Reglas al reservar** (el listado no basta: se valida siempre contra la base de datos):
 
@@ -201,6 +204,40 @@ Los motivos de cada código están en la [sección 4](#4-errores).
 
 El comprador **no** se envía: sale del token. Si el cuerpo trae un campo que no pertenece al contrato, responde `400` indicando el campo, con el mismo criterio que en `POST /eventos`.
 
+### 3.5 Paginación del listado
+
+**Decisión.** `GET /eventos` se pagina **por cursor** y se ordena por `fecha` ascendente, con `id` como desempate.
+
+| Parámetro | Descripción |
+| --- | --- |
+| `limite` | Eventos por página, de 1 a 50; 20 por defecto (ambos valores son configurables) |
+| `despues` | Cursor opaco que devolvió la página anterior; sin él se pide la primera página |
+
+```json
+{
+  "datos": [ { "id": "0192f3a1-...", "nombre": "Concierto de primavera", "...": "..." } ],
+  "siguiente": "eyJmZWNoYSI6Ij..."
+}
+```
+
+`siguiente` vale `null` en la última página.
+
+**Razonamiento del orden.** El comprador quiere ver primero lo más próximo. Ordenar por `id` sería ordenar por cuándo se creó el evento, que no le dice nada. El `id` solo desempata, porque dos eventos pueden compartir fecha, y al ser un UUID versión 7 (ordenable por tiempo) el desempate es estable.
+
+**Razonamiento del cursor.** El listado solo muestra eventos con `fecha > ahora`, así que el conjunto cambia con el paso del tiempo: cada evento sale al llegar su hora. Con paginación por desplazamiento (`pagina=2`) eso mueve las posiciones y el cliente vería duplicados u omisiones. Con un cursor el servidor continúa después del último evento que el cliente vio, y no le afecta. La consulta compara `(fecha, id)` contra el cursor.
+
+**Reglas.**
+
+- El cursor es **opaco**: el cliente no debe interpretarlo. Es el `(fecha, id)` del último evento visto codificado en Base64, de modo que su contenido puede cambiar sin romper a nadie. Un cursor alterado responde `400` (`campo: despues`).
+- Un `limite` fuera de rango responde `400`; no se ajusta en silencio, con el mismo criterio que los campos desconocidos.
+- Para saber si hay otra página se piden `limite + 1` filas y se descarta la sobrante.
+- La consulta necesita el índice `evento (fecha, id)` ([diseño de base de datos](04-database-design.md#5-índices)).
+- El cache guarda una entrada por cursor y límite. Para invalidarlas tras un cambio, la clave lleva un número de versión que se incrementa, en lugar de borrar cada entrada (T19).
+
+**Costo.** No se puede saltar a una página concreta ni se conoce el total, y hay que escribir la consulta, el cursor y el índice.
+
+**Alternativa descartada.** Paginación por desplazamiento (`pagina` y `tamano`): es más simple y permite saltar de página, pero se desordena cuando el conjunto cambia mientras el cliente navega. Se revisaría si hubiera una interfaz que necesitara ir a una página concreta.
+
 ## 4. Errores
 
 **Criterio.** El código HTTP responde a "¿qué debe hacer el cliente?", no a "¿dónde falló el servidor?". Y el cuerpo del error debe permitirle corregir su petición **sin leer el código del servidor**.
@@ -209,10 +246,10 @@ El comprador **no** se envía: sale del token. Si el cuerpo trae un campo que no
 
 | Código | Significa | Qué hace el cliente |
 | --- | --- | --- |
-| `400` | La petición está mal construida: JSON ilegible, campo faltante o desconocido, tipo equivocado (`"dos"`, `2.5`), valor fuera de rango, UUID mal formado | Corregir la petición y reenviarla |
+| `400` | La petición está mal construida: JSON ilegible, campo faltante o desconocido, tipo equivocado (`"dos"`, `2.5`), valor fuera de rango, UUID mal formado, cursor o límite de página inválidos | Corregir la petición y reenviarla |
 | `401` | Sin token válido, o token vencido | Autenticarse de nuevo |
 | `403` | Token válido, pero sin el rol requerido | No puede; es otro tipo de usuario |
-| `404` | La reserva de la URL no existe **o es ajena** (la misma respuesta en ambos casos, [ADR-0005](adr/0005-404-en-recursos-ajenos.md)) | Revisar el id |
+| `404` | La reserva o el evento de la URL no existe. En la reserva, también si es **ajena**, con la misma respuesta en ambos casos ([ADR-0005](adr/0005-404-en-recursos-ajenos.md)) | Revisar el id |
 | `409` | La petición es válida, pero el estado actual lo impide | Depende del código; ver abajo |
 | `422` | La petición está bien formada, pero apunta a algo que no existe | Elegir un recurso que exista |
 | `429` | Se superó el límite de peticiones; trae la cabecera `Retry-After` | Esperar ese tiempo |
@@ -264,11 +301,12 @@ Todo error usa el formato **Problem Details** ([RFC 9457](https://www.rfc-editor
 | `401` | `no_autenticado` | Sin token válido | — |
 | `403` | `sin_permiso` | Falta el rol requerido | — |
 | `404` | `reserva_no_encontrada` | La reserva no existe o es ajena | — |
+| `404` | `evento_no_encontrado` | El evento de la URL no existe (`GET /eventos/{id}`) | — |
 | `409` | `boletos_insuficientes` | No alcanzan los boletos pedidos | `disponibles` |
 | `409` | `reserva_en_curso` | Ya hay una reserva en curso para el evento con otra cantidad | `reservaId` |
 | `409` | `evento_pasado` | El evento ya pasó | — |
 | `409` | `reserva_no_pagable` | La reserva ya expiró o terminó (`pagada`, `rechazada`, `expirada`, `requiere_reembolso`) | — |
-| `422` | `evento_no_encontrado` | El `eventoId` no corresponde a ningún evento | — |
+| `422` | `evento_no_encontrado` | El `eventoId` del cuerpo de `POST /reservas` no corresponde a ningún evento | — |
 | `429` | `limite_excedido` | Se superó el límite de peticiones | Cabecera `Retry-After` |
 | `500` | `error_interno` | Fallo no previsto | — |
 
@@ -286,6 +324,7 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 - **El cliente decide con `codigo`, nunca con `detail`.** El texto puede mejorarse o traducirse sin romper a nadie; el código es parte del contrato.
 - **Sin detalles internos.** El cuerpo nunca incluye trazas, nombres de restricciones (`uq_reserva_en_curso`) ni consultas. Un `500` solo dice que falló algo interno; el detalle va al log.
 - **Un `404` idéntico para la reserva inexistente y la ajena**, para no revelar qué ids existen.
+- **`evento_no_encontrado` con `404` o con `422`.** Es el mismo `codigo`: lo que falta es el mismo evento. El código HTTP indica dónde estaba la referencia: en la URL (`404`, el recurso que se pidió no existe) o en el cuerpo (`422`, la petición apunta a algo que no existe).
 - **`type` se deja en `about:blank`**, el valor por defecto de la RFC, y la identificación del error la lleva `codigo`. Un `type` con una URL de documentación obligaría a mantener páginas por cada error. Se revisaría si la API tuviera una documentación pública por tipo de error.
 
 ## 5. Convenciones transversales
@@ -306,5 +345,4 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 
 ## Decisiones pendientes
 
-- Orden y paginación de `GET /eventos`, y su efecto sobre la búsqueda del evento de una reserva (paso 5).
 - Versionado, formato de fechas y encabezados (resto del paso 5).
