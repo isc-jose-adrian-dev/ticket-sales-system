@@ -9,7 +9,7 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | ID | Operación | Origen | Lee / escribe | Frecuencia | Garantía que necesita |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Crear un evento y sus boletos | `POST /eventos` | Inserta 1 evento y N boletos | Muy baja | Atómica: no existe un evento a medias |
-| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee los eventos que no han pasado (`fecha` posterior a ahora) y cuenta boletos disponibles por evento | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
+| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee los eventos que no han pasado (`fecha` posterior a ahora) y cuenta boletos disponibles por evento, de una página a la vez (cursor sobre `fecha` e `id`) | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
 | A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, busca su reserva en curso (un reintento la recibe de vuelta), comprueba que el evento exista y no haya pasado, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
 | A4 | Contar los boletos que quedan | Respuesta `409` de `POST /reservas` | Cuenta boletos disponibles de un evento | Baja | Informativa: puede cambiar al instante siguiente |
 | A5 | Solicitar el pago | `POST /reservas/{id}/pago` | Lee la reserva; actualiza reserva y boletos e inserta en el outbox | Media | Atómica; solo el dueño y con la reserva vigente |
@@ -17,6 +17,7 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | A7 | Procesar el resultado del pago | Consumidor | Lee la reserva por id; actualiza reserva y boletos | Media | Idempotente |
 | A8 | Expirar reservas vencidas | Tarea de expiración | Busca reservas `activa` o `en_pago` fuera de plazo y libera sus boletos | Periódica | No pisa un pago que está cambiando de estado |
 | A9 | Consultar una reserva | `GET /reservas/{id}` | Lee la reserva por id y dueño | Media (consulta periódica tras pagar) | Una reserva ajena responde `404` |
+| A10 | Consultar un evento | `GET /eventos/{id}` | Lee un evento por id, aunque ya haya pasado, y cuenta sus boletos disponibles | Media | No escribe; puede ir atrasada respecto de los boletos |
 
 La frecuencia es una estimación relativa, no una medición.
 
@@ -156,7 +157,8 @@ Las claves primarias y las restricciones únicas del paso 4 ya crean sus índice
 
 | Índice | Definición | Accesos | Razón |
 | --- | --- | --- | --- |
-| `ix_boleto_evento_estado` | `boleto (evento_id, estado)` | A2, A3, A4 | Buscar y contar boletos de un evento |
+| `ix_boleto_evento_estado` | `boleto (evento_id, estado)` | A2, A3, A4, A10 | Buscar y contar boletos de un evento |
+| `ix_evento_fecha_id` | `evento (fecha, id)` | A2 | Listar los eventos futuros por fecha, con paginación por cursor |
 | `ix_boleto_reserva` | `boleto (reserva_id)` donde `reserva_id` no es nulo | A5, A7, A8 | Actualizar los boletos de una reserva; las FK no crean índice |
 | `ix_reserva_activa_vence` | `reserva (expira_en)` donde `estado = 'activa'` | A8 | Holds vencidos |
 | `ix_reserva_en_pago_desde` | `reserva (pago_solicitado_en)` donde `estado = 'en_pago'` | A8 | Pagos sin respuesta en 5 minutos |
@@ -164,9 +166,9 @@ Las claves primarias y las restricciones únicas del paso 4 ya crean sus índice
 
 Los índices parciales solo contienen las filas que la consulta necesita, así que no crecen con el historial.
 
-**No se indexa:** `evento` (pocas filas) ni `reserva.evento_id` (ningún acceso filtra solo por él). A9 usa la clave primaria.
+**No se indexa** `reserva.evento_id` (ningún acceso filtra solo por él). A9 y A10 usan la clave primaria. `evento` sí lleva un índice por `(fecha, id)`: no hay un tope de cuántos eventos se pueden crear y el listado se pagina por cursor sobre esas columnas.
 
-**Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que cuenta boletos de todos los eventos, aproveche el índice. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
+**Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que ordena los eventos por fecha y cuenta los boletos de los de la página, aproveche los índices. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
 
 ## 6. Concurrencia y transacciones
 
@@ -206,11 +208,12 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V1__crear_evento` | T09 | Tabla `evento` y sus restricciones |
 | `V2__crear_boleto` | T11 | Tabla `boleto` sin `reserva_id`, `ck_boleto_estado` e `ix_boleto_evento_estado` |
 | `V3__crear_reserva` | T13 | Tabla `reserva` sin las columnas de pago, `boleto.reserva_id`, `ck_boleto_reserva`, la FK compuesta e `ix_boleto_reserva` |
-| `V4__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
-| `V5__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
-| `V6__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
-| `V7__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
-| `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
+| `V4__indice_evento_fecha` | T12 | `ix_evento_fecha_id` |
+| `V5__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
+| `V6__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
+| `V7__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
+| `V8__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
+| `V9__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
 
 La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
 

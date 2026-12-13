@@ -77,8 +77,9 @@ Decisiones sobre el modelo:
 
 | Endpoint | Acceso | Respuestas principales |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y sin `Location`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
-| `GET /eventos` | Público | 200; lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
+| `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y `Location` hacia `/eventos/{id}`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
+| `GET /eventos` | Público | 200 con una página (ordenada por `fecha`, paginación por cursor); lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
+| `GET /eventos/{id}` | Público | 200, también si el evento ya pasó; 404 |
 | `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; 422 si el evento no existe; 409 si ya pasó |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
 | `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
@@ -89,7 +90,8 @@ Reglas:
 - **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
 - **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
-- **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Consulta pública.** `GET /eventos` y `GET /eventos/{id}` no exigen token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Paginación por cursor.** `GET /eventos` entrega una página a la vez, ordenada por `fecha`. El cursor es opaco y estable aunque el conjunto cambie con el tiempo (los eventos salen al llegar su hora). Ver el [diseño de la API](05-api-design.md#35-paginación-del-listado).
 - **Errores.** Todos usan el formato `application/problem+json` con un `codigo` estable, y una validación devuelve todos sus errores a la vez. El catálogo está en el [diseño de la API](05-api-design.md#4-errores).
 - **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero).
 - **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md).
@@ -103,7 +105,11 @@ Valida token y rol, guarda el evento y crea sus boletos **en la misma transacci�
 
 ### `GET /eventos`
 
-Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el resultado con vencimiento. Si Redis no responde, responde desde PostgreSQL.
+Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el resultado con vencimiento. Cada página (cursor y límite) es una entrada del cache. Si Redis no responde, responde desde PostgreSQL.
+
+### `GET /eventos/{id}`
+
+Consulta PostgreSQL por clave primaria, sin cache, y cuenta los boletos disponibles del evento. Devuelve el evento aunque ya haya pasado, para que el comprador pueda ver el de una reserva anterior.
 
 ### `POST /reservas`
 
@@ -208,6 +214,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 ### 6.7 Cache de disponibilidad
 
 - Cache-aside, TTL de **30 segundos**, configurable.
+- El listado se pagina por cursor, así que hay una entrada por cursor y límite. Se invalidan incrementando un número de versión que forma parte de la clave, en lugar de borrar cada entrada; las anteriores vencen solas por el TTL.
 - Se invalida después del commit. El vencimiento de un hold no invalida nada: el TTL limita el atraso.
 - Redis caído: responde desde PostgreSQL, con un tiempo de espera corto hacia Redis.
 - Las reservas deciden **siempre** contra PostgreSQL: el cache sirve para mostrar, la base de datos sirve para decidir.
@@ -239,6 +246,8 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | Expiración al consultar y reservar | Depender solo de la tarea | Correcto aunque la app haya dormido | Consultas más complejas | Afectara el rendimiento |
 | Cache con TTL de 30 s | Sin cache o TTL largo | Menos carga en la base | Datos algo atrasados | La medición mostrara que no ayuda |
 | Consulta pública | Exigir sesión | La demo se ve sin registrarse | Más expuesta a abuso | Los datos fueran sensibles |
+| Paginación por cursor | Por desplazamiento | Estable aunque el conjunto cambie con el tiempo | Consulta, cursor opaco e índice propios; no se puede saltar a una página | Hubiera una interfaz que necesitara ir a una página concreta |
+| `GET /eventos/{id}` | Copiar el nombre del evento en la reserva | La reserva no depende de la forma del evento | Un endpoint más | El evento tuviera datos que no deban ser públicos |
 | 404 en recursos ajenos | 403 | No se revela qué existe | Depurar cuesta más | La existencia no fuera sensible |
 | Rate limit en memoria | Redis | Sin llamadas ni cuota extra | No se comparte y se pierde al reiniciar | Hubiera más de una instancia |
 | Monolito modular | Microservicios | Menos operación | Todo se despliega junto | Equipos o cargas necesitaran separarse |
