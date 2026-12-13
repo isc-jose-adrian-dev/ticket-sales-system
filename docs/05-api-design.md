@@ -95,7 +95,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 | `eventoId` | UUID | Evento al que pertenece |
 | `estado` | texto | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, calculado al leer |
 | `cantidad` | entero | Boletos reservados (de 1 a 3) |
-| `importe` | decimal | Total de la reserva (formato por definir en el paso 5) |
+| `importe` | decimal | Total de la reserva en MXN, calculado por el servidor (cantidad × precio); ver [5.1](#51-dinero) |
 | `venceEn` | fecha y hora | Plazo vigente; `null` en los estados finales |
 
 ```json
@@ -104,7 +104,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
   "eventoId": "0192f3a1-...",
   "estado": "activa",
   "cantidad": 2,
-  "importe": "1500.00",
+  "importe": 1500.00,
   "venceEn": "2026-12-12T18:10:00Z"
 }
 ```
@@ -133,7 +133,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 | `fecha` | fecha y hora | Sí | Posterior al momento actual, según el reloj del servidor |
 | `venue` | texto | Sí | No vacío (sin contar espacios); máximo 150 |
 | `capacidad` | entero | Sí | De 1 a 1,000 (el máximo es configurable) |
-| `precio` | decimal | Sí | Mayor que 0; máximo 2 decimales; máximo 99,999,999.99 |
+| `precio` | decimal | Sí | En MXN; mayor que 0; máximo 2 decimales; máximo 99,999,999.99 |
 
 ```json
 {
@@ -141,7 +141,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
   "fecha": "2027-03-20T20:00:00Z",
   "venue": "Foro Sol",
   "capacidad": 500,
-  "precio": "750.00"
+  "precio": 750.00
 }
 ```
 
@@ -185,9 +185,24 @@ Los códigos exactos de los dos primeros casos se deciden en el paso 4.
 
 **Propagado** el 2026-12-12 a RF-01, RF-02 y RF-03 del spec y a T10, T12 y T13 del backlog.
 
+## 5. Convenciones transversales
+
+### 5.1 Dinero
+
+**Decisión.** Los montos (`precio`, `importe`) viajan como **número decimal con dos decimales** (`750.00`), en pesos mexicanos (**MXN**).
+
+**Razonamiento.** Es el mismo criterio de la base de datos, que descartó los enteros en centavos por el riesgo de olvidar la conversión: exigirle al cliente una conversión (de cadena a número o de centavos a pesos) es una operación que puede olvidarse. Con un número decimal el cliente lee y muestra el valor tal cual. Además, el cliente nunca necesita operar con los montos: el servidor calcula el `importe` (cantidad × precio) y es la fuente de verdad.
+
+**Costo.** Un cliente que interprete el número como `double` (JavaScript) puede perder exactitud si hace aritmética con él. Se mitiga con que el servidor calcula los totales y con que los valores tienen como máximo dos decimales. Queda documentado: los montos son para mostrar, no para calcular.
+
+**Implementación.** En Java los montos son `BigDecimal`. Deben serializarse con exactamente dos decimales y en notación plana (sin `1E+3`), y una entrada con más de dos decimales se rechaza con `400`.
+
+**Moneda.** Siempre MXN. Se documenta en la descripción de la API y de los campos, sin un campo `moneda` en el contrato: agregar un campo después es un cambio compatible, que no rompe a los clientes existentes, así que no se paga hoy por algo que no se necesita. Se revisaría si se agregara otra moneda.
+
+**Alternativas descartadas.** Cadena decimal (obliga al cliente a convertir) y entero en centavos (obliga a convertir en ambos extremos y se lee mal sin contexto).
+
 ## Decisiones pendientes
 
-- Formato del dinero en JSON; en los ejemplos se usa una cadena (`"750.00"`) (paso 5).
 - Orden y paginación de `GET /eventos`, y su efecto sobre la búsqueda del evento de una reserva (paso 5).
 - Código de respuesta para un `eventoId` inexistente o de un evento pasado (paso 4).
 - Contrato del request de `POST /reservas`.
