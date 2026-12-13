@@ -79,7 +79,7 @@ Decisiones sobre el modelo:
 | --- | --- | --- |
 | `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y sin `Location`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
 | `GET /eventos` | Público | 200; lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
-| `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; el evento inexistente o pasado se rechaza (código en el [diseño de la API](05-api-design.md)) |
+| `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; 422 si el evento no existe; 409 si ya pasó |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
 | `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
 
@@ -90,6 +90,7 @@ Reglas:
 - **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Errores.** Todos usan el formato `application/problem+json` con un `codigo` estable, y una validación devuelve todos sus errores a la vez. El catálogo está en el [diseño de la API](05-api-design.md#4-errores).
 - **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero).
 - **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md).
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
@@ -114,7 +115,8 @@ Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el result
 5. En UNA transacción:
      expira la reserva vencida del comprador, si la hay
      si ya tiene una en curso       -> 200 con ella (misma cantidad) o 409 (otra)
-     comprueba que el evento exista y no haya pasado
+     comprueba que el evento exista      -> 422
+     y que no haya pasado                -> 409
      toma los boletos libres        -> 409 si no alcanzan
      crea la reserva                -> si el índice la rechaza por una carrera,
                                        deshace y repite la comprobación anterior
