@@ -36,6 +36,8 @@ Proceso seguido:
 
 ### Solicitar el pago dos veces (cierra el riesgo #2 del diseño)
 
+*La clave de idempotencia del pago está en el [ADR-0010](adr/0010-clave-de-idempotencia-del-pago.md).*
+
 Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago`**, responde `202 Accepted` con el mismo `Location`, sin crear ni cambiar nada. La operación es idempotente.
 
 **Razonamiento.** El cliente no puede saber si su primera petición llegó (una conexión cortada, un doble clic). Con una respuesta idempotente el reintento siempre es seguro y no exige lógica especial. Un `409` obligaría al cliente a interpretar como "todo va bien" lo que parece un error.
@@ -58,6 +60,8 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 Las URIs usan sustantivos en plural y en español, como en el resto del proyecto; la acción la expresa el método HTTP.
 
 ### Reintento de `POST /reservas`
+
+*Decisión registrada en el [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md).*
 
 **Problema.** El servidor crea la reserva, pero la respuesta `201` se pierde. El cliente reintenta, el índice único parcial ([ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md)) lo rechaza con `409` y el comprador se queda con una reserva cuyo id nunca recibió.
 
@@ -208,6 +212,8 @@ El comprador **no** se envía: sale del token. Si el cuerpo trae un campo que no
 
 ### 3.5 Paginación del listado
 
+*Decisión registrada en el [ADR-0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md).*
+
 **Decisión.** `GET /eventos` se pagina **por cursor** y se ordena por `fecha` ascendente, con `id` como desempate.
 
 | Parámetro | Descripción |
@@ -241,6 +247,8 @@ El comprador **no** se envía: sale del token. Si el cuerpo trae un campo que no
 **Alternativa descartada.** Paginación por desplazamiento (`pagina` y `tamano`): es más simple y permite saltar de página, pero se desordena cuando el conjunto cambia mientras el cliente navega. Se revisaría si hubiera una interfaz que necesitara ir a una página concreta.
 
 ## 4. Errores
+
+*Decisión registrada en el [ADR-0015](adr/0015-errores-con-problem-details.md).*
 
 **Criterio.** El código HTTP responde a "¿qué debe hacer el cliente?", no a "¿dónde falló el servidor?". Y el cuerpo del error debe permitirle corregir su petición **sin leer el código del servidor**.
 
@@ -333,6 +341,8 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 
 ### 5.1 Dinero
 
+*Decisión registrada en el [ADR-0016](adr/0016-dinero-como-numero-decimal.md).*
+
 **Decisión.** Los montos (`precio`, `importe`) viajan como **número decimal con dos decimales** (`750.00`), en pesos mexicanos (**MXN**).
 
 **Razonamiento.** Es el mismo criterio de la base de datos, que descartó los enteros en centavos por el riesgo de olvidar la conversión: exigirle al cliente una conversión (de cadena a número o de centavos a pesos) es una operación que puede olvidarse. Con un número decimal el cliente lee y muestra el valor tal cual. Además, el cliente nunca necesita operar con los montos: el servidor calcula el `importe` (cantidad × precio) y es la fuente de verdad.
@@ -378,6 +388,34 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 
 **Formato.** JSON en UTF-8 (`application/json`) y, para los errores, `application/problem+json`.
 
+## 6. Seguridad en el contrato
+
+**Criterio.** Los pasos 4 y 5 dijeron cómo se responde; este dice **quién puede llamar qué** y **qué se revela** cuando no puede. Casi todo estaba decidido por separado (diseño del sistema, ADR-0005, catálogo de errores); aquí se junta en una matriz para buscar los huecos, que es donde aparecen los fallos de seguridad.
+
+### 6.1 Matriz de acceso
+
+| Operación | Sin token | `buyer` | `organizer` |
+| --- | --- | --- | --- |
+| `GET /eventos` y `GET /eventos/{id}` | Permitido | Permitido | Permitido |
+| `POST /eventos` | `401` | `403` | Permitido |
+| `POST /reservas` | `401` | Permitido | `403` |
+| `GET /reservas/{id}` | `401` | Permitido, solo dueño (`404` si es ajena) | `403` |
+| `POST /reservas/{id}/pago` | `401` | Permitido, solo dueño (`404` si es ajena) | `403` |
+
+### 6.2 Decisiones
+
+- **Un rol es un permiso sobre operaciones, no un rango.** Cada operación exige un rol y un token pasa si lo trae. Los roles no son una jerarquía: el `organizer` no es un "super comprador" ni al revés.
+- **Un `organizer` recibe `403` en los endpoints de compra**, incluso sobre su propio evento. Que un organizador reserve o compre boletos queda fuera del alcance.
+- **Un token con ambos roles puede hacer lo que permita cualquiera de los dos.** Una regla de "prevalece el de mayor peso" sirve para resolver conflictos entre reglas que se contradicen (una permite y otra niega), y aquí no hay reglas que nieguen. Además, con una jerarquía en la que el `organizer` prevaleciera, un usuario con ambos roles nunca podría reservar. **Costo aceptado:** ese usuario podría reservar boletos de su propio evento. La demo no crea usuarios con los dos roles.
+- **El rol se comprueba antes de buscar el recurso.** Un `organizer` que llama a `GET /reservas/{id}` recibe `403`, no `404`: el rol habla de quién llama, no del recurso.
+- **`401` lleva la cabecera `WWW-Authenticate: Bearer`** ([RFC 6750](https://www.rfc-editor.org/rfc/rfc6750)) y el `codigo` `no_autenticado`. Cubre el token ausente, vencido o alterado. `403` usa `sin_permiso`. Ambos cuerpos siguen el formato de la [sección 4](#4-errores); Spring Security los devuelve vacíos por defecto, así que hay que personalizarlos.
+- **Una reserva ajena responde `404`** igual que una inexistente ([ADR-0005](adr/0005-404-en-recursos-ajenos.md)) y se registra en los logs con el `sub` del token y el id consultado.
+- **La identidad sale del `sub` del token**, nunca del cuerpo.
+- **En un endpoint público, un token inválido se ignora.** "Público" no debe depender de un token: si uno vencido hiciera fallar `GET /eventos`, Swagger UI fallaría con la sesión expirada en un endpoint que no la necesita. Spring Security rechaza por defecto los tokens inválidos incluso en rutas públicas, así que hay que configurarlo y probarlo.
+- **Los roles se leen de los roles de realm del token** (`realm_access.roles` en Keycloak). Se verifica al configurar Keycloak (T06).
+
+**Limitación aceptada.** No hay autorización por atributos más allá del dueño de la reserva: cualquier `organizer` puede crear eventos, y no hay operaciones para modificarlos o borrarlos.
+
 ## Decisiones pendientes
 
-- Seguridad en el contrato y contrato OpenAPI (pasos 6 y 7).
+- Contrato OpenAPI y prueba en papel (paso 7).

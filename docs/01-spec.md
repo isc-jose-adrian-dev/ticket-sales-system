@@ -43,6 +43,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 - Reembolsos, reportes, analítica, multi-moneda/idioma
 - Butacas numeradas o selección de asiento (la admisión es general)
 - Cancelación de reservas por el comprador (el hold se libera al expirar)
+- Que un organizador reserve o compre boletos (los endpoints de compra exigen el rol `buyer`)
 
 ## Requisitos funcionales
 
