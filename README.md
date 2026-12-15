@@ -201,7 +201,7 @@ Convenciones transversales:
 | Problema | Decisión | Costo aceptado | ADR |
 | --- | --- | --- | --- |
 | Sobreventa | `SELECT ... FOR UPDATE SKIP LOCKED` en PostgreSQL, en lugar de candados en la aplicación | Puede rechazar una reserva que un reintento sí lograría | [0001](docs/adr/0001-skip-locked-para-reservar-boletos.md) |
-| Dos reservas simultáneas del mismo comprador | Índice único parcial `(comprador_id, evento_id)` en `activa` y `en_pago` | Hay que expirar la reserva vencida antes de insertar | [0002](docs/adr/0002-indice-unico-parcial-reserva-en-curso.md) |
+| Dos reservas simultáneas del mismo comprador | Índice único parcial `(comprador_id, evento_id)` en `activa` y `en_pago` | Hay que poner al día la reserva vencida del comprador (`expirada` o `pago_sin_confirmar`) antes de insertar | [0002](docs/adr/0002-indice-unico-parcial-reserva-en-curso.md) |
 | Pago solicitado al límite del plazo | Estado `en_pago` con su propio límite de 5 minutos | Los boletos pueden quedar apartados hasta ~15 min | [0003](docs/adr/0003-estado-en-pago-con-limite-propio.md) |
 | Guardar en la base y publicar en la cola | Transactional Outbox, entrega "al menos una vez" | Una tabla y un proceso adicionales | [0004](docs/adr/0004-transactional-outbox.md) |
 | Revelar qué reservas existen | `404` ante recursos ajenos | Depurar cuesta más | [0005](docs/adr/0005-404-en-recursos-ajenos.md) |

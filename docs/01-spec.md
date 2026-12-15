@@ -113,6 +113,7 @@ Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `
 | Reserva todo o nada | Dados 2 boletos disponibles, cuando un comprador solicita 3, entonces no se aparta ninguno y la respuesta indica que quedan 2 |
 | Concurrencia | Dadas dos solicitudes simultáneas por el último boleto disponible, cuando ambas llegan al mismo tiempo, entonces solo una obtiene el hold |
 | Reintento de reserva | Dado un comprador con una reserva en curso de 2 boletos, cuando repite la misma solicitud de 2, entonces recibe esa misma reserva y no se aparta ningún boleto más; si pide una cantidad distinta, entonces se rechaza |
+| Reserva tras un pago sin respuesta | Dado un comprador con una reserva `en_pago` de más de 5 minutos sin respuesta y la tarea de expiración sin correr, cuando solicita una nueva reserva para el mismo evento, entonces se crea (la anterior pasa a `pago_sin_confirmar`) y no recibe `reserva_en_curso` |
 | Pago solicitado dos veces | Dada una reserva en `en_pago`, cuando se solicita de nuevo el pago, entonces la respuesta es la misma que la primera vez y no se registra un segundo mensaje |
 
 ## Infraestructura y despliegue
