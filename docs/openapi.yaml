@@ -1,0 +1,671 @@
+openapi: 3.1.0
+
+info:
+  title: API de reservas y venta de boletos
+  version: 1.0.0
+  description: |
+    API REST para publicar eventos, reservar boletos con un apartado temporal (*hold*) y pagarlos de forma asíncrona.
+
+    Este archivo es **la fuente de verdad del contrato**: se escribe antes que el código y el código lo cumple.
+    El razonamiento de cada decisión está en `docs/05-api-design.md` y en los ADR de `docs/adr/`.
+
+    **Flujo de compra.** `POST /reservas` aparta los boletos 10 minutos; `POST /reservas/{id}/pago` solicita el pago
+    (responde `202`); `GET /reservas/{id}` se consulta hasta que el estado sea final.
+
+    **Convenciones.**
+    - Todos los montos están en pesos mexicanos (MXN), como número decimal con dos decimales.
+    - Las fechas son instantes ISO 8601. Las respuestas van siempre en UTC (`Z`); las peticiones pueden traer cualquier
+      desfase, pero **una fecha sin zona horaria se rechaza** con `400`.
+    - Los errores usan `application/problem+json` (RFC 9457). El cliente decide con `codigo`, nunca con `detail`.
+    - Los clientes deben ignorar los campos que no conozcan y tratar un `estado` o un `codigo` desconocido como un
+      error genérico de su clase.
+    - La identidad del comprador sale del token (`sub`), nunca del cuerpo.
+    - Orden de las comprobaciones: `401`, `429`, `403`, `400` y, por último, `422` o `409`.
+
+servers:
+  - url: /v1
+    description: Todas las rutas cuelgan de `/v1`.
+
+tags:
+  - name: Eventos
+    description: Consulta pública de eventos y alta por parte del organizador.
+  - name: Reservas
+    description: Apartado temporal de boletos y consulta de su estado (rol `buyer`).
+  - name: Pagos
+    description: Solicitud de pago de una reserva (rol `buyer`).
+
+security:
+  - bearerAuth: []
+
+paths:
+  /eventos:
+    get:
+      tags: [Eventos]
+      operationId: listarEventos
+      summary: Listar los eventos que aún no han pasado
+      description: |
+        **Acceso:** público (sin token). Un token inválido se ignora.
+
+        Devuelve los eventos cuya `fecha` aún no pasó, **tengan o no boletos disponibles**: un evento agotado se
+        muestra con `boletosDisponibles: 0`, porque sus holds pueden expirar y volver a liberar boletos.
+
+        Paginación **por cursor**, ordenada por `fecha` ascendente con `id` como desempate. No se puede saltar a una
+        página concreta ni se conoce el total. `boletosDisponibles` es informativo y puede ir atrasado hasta 30 s.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Limite"
+        - $ref: "#/components/parameters/Despues"
+      responses:
+        "200":
+          description: Una página de eventos.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginaEventos"
+              example:
+                datos:
+                  - id: 0192f3a1-7c4e-7b2a-9d10-5e6f7a8b9c0d
+                    nombre: Concierto de primavera
+                    fecha: "2027-03-20T20:00:00Z"
+                    venue: Foro Sol
+                    capacidad: 500
+                    precio: 750.00
+                    boletosDisponibles: 412
+                siguiente: eyJmZWNoYSI6IjIwMjctMDMtMjBUMjA6MDA6MDBaIiwiaWQiOiIwMTkyZjNhMS4uLiJ9
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+    post:
+      tags: [Eventos]
+      operationId: crearEvento
+      summary: Crear un evento
+      description: |
+        **Rol requerido:** `organizer`.
+
+        Crea el evento y, **en la misma transacción**, tantos boletos como su capacidad. Un reintento crea un segundo
+        evento con otro id, porque no hay una clave natural que lo distinga.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CrearEventoRequest"
+            example:
+              nombre: Concierto de primavera
+              fecha: "2027-03-20T20:00:00-06:00"
+              venue: Foro Sol
+              capacidad: 500
+              precio: 750.00
+      responses:
+        "201":
+          description: Evento creado.
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Evento"
+              example:
+                id: 0192f3a1-7c4e-7b2a-9d10-5e6f7a8b9c0d
+                nombre: Concierto de primavera
+                fecha: "2027-03-21T02:00:00Z"
+                venue: Foro Sol
+                capacidad: 500
+                precio: 750.00
+                boletosDisponibles: 500
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinPermiso"
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+
+  /eventos/{id}:
+    get:
+      tags: [Eventos]
+      operationId: obtenerEvento
+      summary: Consultar un evento
+      description: |
+        **Acceso:** público (sin token). Un token inválido se ignora.
+
+        Devuelve el evento **aunque ya haya pasado**, para que el comprador pueda ver de qué evento es una reserva
+        anterior.
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Identificador del evento.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: El evento.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Evento"
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "404":
+          $ref: "#/components/responses/EventoNoEncontradoEnUrl"
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+
+  /reservas:
+    post:
+      tags: [Reservas]
+      operationId: crearReserva
+      summary: Reservar boletos
+      description: |
+        **Rol requerido:** `buyer`. Un `organizer` recibe `403`.
+
+        Aparta de 1 a 3 boletos de un evento durante 10 minutos. Es **todo o nada**: si no hay suficientes, no se aparta
+        ninguno.
+
+        **Es seguro reintentar.** Si el comprador ya tiene una reserva en curso para el evento:
+        - con la **misma cantidad**, es un reintento: responde `200` con la reserva existente;
+        - con **otra cantidad**, responde `409` (`reserva_en_curso`) con el id de la existente.
+
+        Trate `200` y `201` como éxito y lea el id del cuerpo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CrearReservaRequest"
+            example:
+              eventoId: 0192f3a1-7c4e-7b2a-9d10-5e6f7a8b9c0d
+              cantidad: 2
+      responses:
+        "201":
+          description: Reserva creada.
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reserva"
+              example:
+                id: 0192f3c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+                eventoId: 0192f3a1-7c4e-7b2a-9d10-5e6f7a8b9c0d
+                estado: activa
+                cantidad: 2
+                importe: 1500.00
+                venceEn: "2026-12-12T18:10:00Z"
+        "200":
+          description: |
+            Reintento: el comprador ya tenía una reserva en curso con la misma cantidad. Mismo cuerpo y mismo
+            `Location` que la primera vez.
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reserva"
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinPermiso"
+        "409":
+          description: |
+            La petición es válida, pero el estado actual lo impide. El `codigo` indica cuál de los tres casos es.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                boletosInsuficientes:
+                  summary: No alcanzan los boletos pedidos
+                  value:
+                    status: 409
+                    title: Conflict
+                    codigo: boletos_insuficientes
+                    detail: Solo quedan 2 boletos disponibles.
+                    disponibles: 2
+                reservaEnCurso:
+                  summary: Ya hay una reserva en curso con otra cantidad
+                  value:
+                    status: 409
+                    title: Conflict
+                    codigo: reserva_en_curso
+                    detail: Ya tienes una reserva en curso para este evento con otra cantidad.
+                    reservaId: 0192f3c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+                eventoPasado:
+                  summary: El evento ya pasó
+                  value:
+                    status: 409
+                    title: Conflict
+                    codigo: evento_pasado
+                    detail: El evento ya pasó y no admite reservas.
+        "422":
+          $ref: "#/components/responses/EventoNoEncontradoEnCuerpo"
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+
+  /reservas/{id}:
+    get:
+      tags: [Reservas]
+      operationId: obtenerReserva
+      summary: Consultar una reserva
+      description: |
+        **Rol requerido:** `buyer`, y solo el dueño de la reserva.
+
+        El `estado` y `venceEn` se **calculan al leer**: una reserva `activa` vencida se muestra `expirada` aunque la
+        tarea de expiración no haya corrido. La consulta nunca modifica datos.
+
+        Una reserva **ajena** responde igual que una inexistente (`404`), para no revelar qué ids existen.
+      parameters:
+        - $ref: "#/components/parameters/ReservaId"
+      responses:
+        "200":
+          description: La reserva.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reserva"
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinPermiso"
+        "404":
+          $ref: "#/components/responses/ReservaNoEncontrada"
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+
+  /reservas/{id}/pago:
+    post:
+      tags: [Pagos]
+      operationId: solicitarPago
+      summary: Solicitar el pago de una reserva
+      description: |
+        **Rol requerido:** `buyer`, y solo el dueño de la reserva.
+
+        Acepta la solicitud y la procesa de forma **asíncrona**: responde `202` y el comprador consulta
+        `GET /reservas/{id}` hasta que el estado sea final (`pagada`, `rechazada` o `requiere_reembolso`).
+
+        **Es seguro reintentar.** Si la reserva ya está en `en_pago`, responde `202` con el mismo `Location` sin cambiar
+        nada. Si ya terminó o expiró, responde `409` (`reserva_no_pagable`).
+      parameters:
+        - $ref: "#/components/parameters/ReservaId"
+      responses:
+        "202":
+          description: Solicitud aceptada; el pago se procesa de forma asíncrona.
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+        "400":
+          $ref: "#/components/responses/Validacion"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinPermiso"
+        "404":
+          $ref: "#/components/responses/ReservaNoEncontrada"
+        "409":
+          description: La reserva ya expiró o ya terminó (`pagada`, `rechazada`, `expirada` o `requiere_reembolso`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                status: 409
+                title: Conflict
+                codigo: reserva_no_pagable
+                detail: La reserva ya expiró o terminó y no admite un pago.
+        "429":
+          $ref: "#/components/responses/LimiteExcedido"
+        "500":
+          $ref: "#/components/responses/ErrorInterno"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Token emitido por Keycloak. Los roles se leen de los roles de realm del token (`organizer` o `buyer`).
+        Un token con ambos roles puede hacer lo que permita cualquiera de los dos.
+
+  parameters:
+    ReservaId:
+      name: id
+      in: path
+      required: true
+      description: Identificador de la reserva.
+      schema:
+        type: string
+        format: uuid
+    Limite:
+      name: limite
+      in: query
+      required: false
+      description: Eventos por página. Un valor fuera de rango se rechaza con `400`; no se ajusta en silencio.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    Despues:
+      name: despues
+      in: query
+      required: false
+      description: |
+        Cursor opaco devuelto como `siguiente` por la página anterior. Sin él se pide la primera página. El cliente no
+        debe interpretarlo; uno alterado se rechaza con `400`.
+      schema:
+        type: string
+
+  headers:
+    Location:
+      description: URI del recurso, incluido el prefijo `/v1`.
+      schema:
+        type: string
+      example: /v1/reservas/0192f3c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+    RetryAfter:
+      description: Segundos que el cliente debe esperar antes de reintentar.
+      schema:
+        type: integer
+        minimum: 1
+      example: 30
+
+  schemas:
+    Evento:
+      type: object
+      required: [id, nombre, fecha, venue, capacidad, precio, boletosDisponibles]
+      properties:
+        id:
+          type: string
+          format: uuid
+        nombre:
+          type: string
+        fecha:
+          type: string
+          format: date-time
+          description: Instante del evento, siempre en UTC.
+        venue:
+          type: string
+        capacidad:
+          type: integer
+          description: Boletos totales.
+        precio:
+          type: number
+          multipleOf: 0.01
+          description: Precio por boleto, en MXN.
+        boletosDisponibles:
+          type: integer
+          minimum: 0
+          description: |
+            Boletos que se pueden reservar en este momento: los `disponible`, los que están en `hold` con la reserva
+            vencida y los que están en `en_pago` con más de 5 minutos sin respuesta. Es **informativo**: la reserva
+            decide siempre contra la base de datos.
+
+    CrearEventoRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        No admite campos desconocidos ni los que controla el servidor (`id`, `boletosDisponibles`): se rechazan con `400`.
+      required: [nombre, fecha, venue, capacidad, precio]
+      properties:
+        nombre:
+          type: string
+          minLength: 1
+          maxLength: 150
+          pattern: '\S'
+          description: No vacío (sin contar espacios); máximo 150.
+        fecha:
+          type: string
+          format: date-time
+          description: |
+            Debe ser posterior al momento actual. Se acepta cualquier desfase horario (`-06:00`); una fecha **sin zona**
+            se rechaza.
+        venue:
+          type: string
+          minLength: 1
+          maxLength: 150
+          pattern: '\S'
+          description: No vacío (sin contar espacios); máximo 150.
+        capacidad:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: El máximo es configurable.
+        precio:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 99999999.99
+          multipleOf: 0.01
+          description: En MXN, con máximo 2 decimales.
+
+    PaginaEventos:
+      type: object
+      required: [datos, siguiente]
+      properties:
+        datos:
+          type: array
+          items:
+            $ref: "#/components/schemas/Evento"
+        siguiente:
+          type: [string, "null"]
+          description: Cursor opaco de la página siguiente; `null` en la última.
+
+    CrearReservaRequest:
+      type: object
+      additionalProperties: false
+      description: "El comprador no se envía: sale del token."
+      required: [eventoId, cantidad]
+      properties:
+        eventoId:
+          type: string
+          format: uuid
+        cantidad:
+          type: integer
+          minimum: 1
+          maximum: 3
+
+    Reserva:
+      type: object
+      required: [id, eventoId, estado, cantidad, importe, venceEn]
+      properties:
+        id:
+          type: string
+          format: uuid
+        eventoId:
+          type: string
+          format: uuid
+        estado:
+          type: string
+          enum: [activa, en_pago, pagada, rechazada, expirada, requiere_reembolso]
+          description: Se calcula al leer. Pueden agregarse valores nuevos; el cliente debe tolerarlos.
+        cantidad:
+          type: integer
+          minimum: 1
+          maximum: 3
+        importe:
+          type: number
+          multipleOf: 0.01
+          description: Total en MXN, calculado por el servidor (cantidad × precio del evento).
+        venceEn:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            Plazo vigente: 10 minutos en `activa` y 5 en `en_pago`. `null` en los estados finales (`pagada`,
+            `rechazada`, `expirada` y `requiere_reembolso`).
+
+    Problem:
+      type: object
+      description: Problem Details (RFC 9457). El cliente decide con `codigo`, nunca con `detail`.
+      required: [status, title, codigo, detail]
+      properties:
+        status:
+          type: integer
+        title:
+          type: string
+          description: Frase estándar del código HTTP.
+        codigo:
+          type: string
+          description: Identificador estable del error. Pueden agregarse valores nuevos; el cliente debe tolerarlos.
+          enum:
+            - validacion
+            - no_autenticado
+            - sin_permiso
+            - reserva_no_encontrada
+            - evento_no_encontrado
+            - boletos_insuficientes
+            - reserva_en_curso
+            - evento_pasado
+            - reserva_no_pagable
+            - limite_excedido
+            - error_interno
+        detail:
+          type: string
+          description: Frase en español para una persona. No debe compararse desde el código.
+        errores:
+          type: array
+          description: "Solo en `validacion`: **todos** los errores encontrados, no solo el primero."
+          items:
+            type: object
+            required: [campo, mensaje]
+            properties:
+              campo:
+                type: string
+              mensaje:
+                type: string
+        disponibles:
+          type: integer
+          description: "Solo en `boletos_insuficientes`: cuántos boletos quedan."
+        reservaId:
+          type: string
+          format: uuid
+          description: "Solo en `reserva_en_curso`: la reserva que el comprador ya tiene."
+
+  responses:
+    Validacion:
+      description: |
+        La petición está mal construida: JSON ilegible, campo faltante o desconocido, tipo equivocado, valor fuera de
+        rango, UUID mal formado, fecha sin zona horaria, o cursor o límite de página inválidos. Lista **todos** los
+        errores a la vez.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 400
+            title: Bad Request
+            codigo: validacion
+            detail: La petición tiene 2 errores de validación.
+            errores:
+              - campo: eventoId
+                mensaje: debe ser un UUID válido
+              - campo: cantidad
+                mensaje: debe estar entre 1 y 3
+    NoAutenticado:
+      description: Sin token válido, o token vencido o alterado.
+      headers:
+        WWW-Authenticate:
+          description: Siempre `Bearer`.
+          schema:
+            type: string
+          example: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 401
+            title: Unauthorized
+            codigo: no_autenticado
+            detail: Se requiere un token válido.
+    SinPermiso:
+      description: Token válido, pero sin el rol que exige la operación.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 403
+            title: Forbidden
+            codigo: sin_permiso
+            detail: Tu rol no permite esta operación.
+    ReservaNoEncontrada:
+      description: La reserva no existe **o es ajena**; la respuesta es la misma en ambos casos.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 404
+            title: Not Found
+            codigo: reserva_no_encontrada
+            detail: La reserva no existe.
+    EventoNoEncontradoEnUrl:
+      description: El evento de la URL no existe.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 404
+            title: Not Found
+            codigo: evento_no_encontrado
+            detail: El evento no existe.
+    EventoNoEncontradoEnCuerpo:
+      description: |
+        La petición está bien formada, pero el `eventoId` del cuerpo no corresponde a ningún evento. Es el mismo
+        `codigo` que el `404` de `GET /eventos/{id}`: el código HTTP indica **dónde** estaba la referencia.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 422
+            title: Unprocessable Content
+            codigo: evento_no_encontrado
+            detail: El evento indicado no existe.
+    LimiteExcedido:
+      description: Se superó el límite de peticiones. Espere el tiempo indicado en `Retry-After`.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 429
+            title: Too Many Requests
+            codigo: limite_excedido
+            detail: Superaste el límite de peticiones.
+    ErrorInterno:
+      description: Fallo no previsto. El cuerpo nunca incluye detalles internos; el detalle va al log.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            status: 500
+            title: Internal Server Error
+            codigo: error_interno
+            detail: Ocurrió un error interno.

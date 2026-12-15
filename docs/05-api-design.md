@@ -2,7 +2,7 @@
 
 *Fecha: 2026-12-12 · Estado: en diseño*
 
-Este documento define el **contrato** de la API antes de implementarla (design-first). Parte de la tabla de endpoints del [diseño del sistema](03-system-design.md#4-interfaz-de-la-api), la detalla y cierra sus preguntas abiertas. Los requisitos están en la [especificación](01-spec.md) y el modelo de datos en el [diseño de base de datos](04-database-design.md).
+Este documento define el **contrato** de la API antes de implementarla (design-first). Parte de la tabla de endpoints del [diseño del sistema](03-system-design.md#4-interfaz-de-la-api), la detalla y cierra sus preguntas abiertas. Los requisitos están en la [especificación](01-spec.md) y el modelo de datos en el [diseño de base de datos](04-database-design.md). El contrato ejecutable, que es la fuente de verdad, está en [`openapi.yaml`](openapi.yaml).
 
 **Convención de rutas.** Todas cuelgan de `/v1`. En este documento y en los demás se escriben sin el prefijo: `POST /eventos` es `POST /v1/eventos`. Ver [5.2](#52-versionado).
 
@@ -416,6 +416,36 @@ Se rechaza primero lo barato, antes de tocar la base de datos. Los errores `422`
 
 **Limitación aceptada.** No hay autorización por atributos más allá del dueño de la reserva: cualquier `organizer` puede crear eventos, y no hay operaciones para modificarlos o borrarlos.
 
+## 7. Contrato ejecutable
+
+### 7.1 `openapi.yaml`
+
+**Decisión.** *Contract-first*. El contrato se escribe a mano en [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1) **antes** que el código y es la fuente de verdad: el código lo cumple, no lo define. Cubre las 6 operaciones, sus esquemas, los errores con un ejemplo cada uno, las cabeceras (`Location`, `Retry-After`, `WWW-Authenticate`) y la seguridad. Cada operación indica en su descripción el rol que exige.
+
+**Razonamiento.** Este documento es lo que se defiende ante un entrevistador. Si el contrato se generara desde el código, el código decidiría el contrato y el diseño quedaría como un comentario. Además, con *contract-first* el artefacto existe desde hoy, antes de la primera línea de código; con *code-first* solo aparecería cuando los controladores estén escritos.
+
+**Costo.** Hay dos descripciones del mismo contrato (la escrita y la que el código implica) que pueden divergir en silencio si nadie las compara. Para eso sirve el punto siguiente.
+
+### 7.2 Cómo se evita que el código se desvíe
+
+Dos mecanismos que se complementan: el primero cubre lo que el código **declara**; el segundo, lo que **hace**.
+
+| Mecanismo | Qué detecta | Cuándo |
+| --- | --- | --- |
+| **Desvío de estructura** | Se genera el OpenAPI desde el código (springdoc) y se compara contra `docs/openapi.yaml`. La comparación debe ser **semántica** (una herramienta como `oasdiff`), no textual: el orden o las descripciones no deben fallar el build; sí los cambios que rompen a un cliente (ruta, campo, tipo, obligatoriedad, códigos de respuesta) | En el build y en el CI (T22 y T25) |
+| **Cumplimiento del comportamiento** | Cada prueba de integración valida que la respuesta real cumple el esquema del contrato: un `200` donde el contrato dice `201`, o un error sin `codigo` | En las pruebas de cada endpoint |
+
+### 7.3 Qué cambia en el backlog
+
+T22 deja de ser "documentar lo ya construido": Swagger UI **sirve** el contrato escrito, y la tarea agrega la comprobación de desvío. Las pruebas de integración de cada endpoint validan sus respuestas contra el esquema.
+
+### 7.4 Limitaciones
+
+- La versión de springdoc debe generar OpenAPI 3.1 para que la comparación sea directa; se verifica en T22.
+- `bearerAuth` obliga a pegar el token en Swagger UI. Un flujo OAuth2 con Keycloak es más cómodo para la demo, pero exige configurar el cliente y los orígenes permitidos en Keycloak (T06 y T26).
+
 ## Decisiones pendientes
 
-- Contrato OpenAPI y prueba en papel (paso 7).
+- Prueba en papel del contrato (paso 7, parte B).
+- Validar `openapi.yaml` con un linter de OpenAPI (por ejemplo, Redocly o Swagger Editor) antes de implementar contra él.
+- Cómo inicia sesión Swagger UI: token pegado a mano (`bearerAuth`, como está hoy) o flujo OAuth2 con Keycloak (T22).
