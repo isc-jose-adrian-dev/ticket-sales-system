@@ -52,7 +52,7 @@ Es un **monolito modular**: el publicador, el consumidor y la tarea de expiraci�
 | Reserva | id, comprador_id, evento_id, estado, cantidad, importe, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de **un mismo evento**; comparten plazo y pago |
 | Mensaje outbox | id, reserva_id, contenido, publicado_en | Se guarda en la misma transacción que el cambio a `en_pago` |
 
-Estados de la reserva: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
+Estados de la reserva: `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Los finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`; `pago_sin_confirmar` (el proveedor no respondió en 5 minutos) **no es final** y se resuelve a `requiere_reembolso` o a `expirada` ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)). La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
 
 Estados de un boleto:
 
@@ -89,7 +89,7 @@ Reglas:
 - **La identidad sale del token**, nunca del cuerpo. `POST /reservas` recibe solo `eventoId` y `cantidad`; si recibiera el comprador, cualquiera podría reservar a nombre de otro.
 - **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
 - **Roles por operación.** Cada endpoint exige un rol; un token con ambos roles puede hacer lo que permita cualquiera, y un `organizer` recibe `403` en los endpoints de compra. La matriz completa está en el [diseño de la API](05-api-design.md#6-seguridad-en-el-contrato).
-- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
+- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` y `GET /eventos/{id}` no exigen token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
 - **Contrato ejecutable.** El contrato se escribe en [`openapi.yaml`](openapi.yaml) antes que el código y es la fuente de verdad; el código lo cumple y una prueba compara ambos. Ver el [diseño de la API](05-api-design.md#7-contrato-ejecutable).
@@ -153,7 +153,8 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 1. Recibe "pago solicitado"
 2. Comprueba que la reserva siga en en_pago y dentro de 5 minutos
      si no: no cobra; consulta al proveedor por la clave y,
-            si ya hubo cobro, marca requiere_reembolso
+            si ya hubo cobro, marca requiere_reembolso;
+            si no hubo cobro, marca expirada (estaba en pago_sin_confirmar)
 3. Llama al proveedor con la clave de idempotencia
 4. Éxito: reserva pagada y boletos vendidos; se registra la notificación
    Rechazo: reserva rechazada y boletos disponibles
@@ -195,7 +196,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** El comprador solicita el pago en el minuto 9:59 y el mensaje se procesa en el 10:03; la expiración liberaría el boleto con un cobro en curso.
 
-**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md).
+**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, un estado no final que se resuelve después. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md) y [ADR-0017](adr/0017-estado-pago-sin-confirmar.md).
 
 **Costo.** Un boleto puede quedar apartado hasta unos 15 minutos.
 
@@ -287,3 +288,4 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | [0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md) | Paginación del listado por cursor y consulta de un evento por id |
 | [0015](adr/0015-errores-con-problem-details.md) | Errores con Problem Details y un `codigo` estable |
 | [0016](adr/0016-dinero-como-numero-decimal.md) | Los montos viajan como número decimal con dos decimales, en MXN |
+| [0017](adr/0017-estado-pago-sin-confirmar.md) | Estado `pago_sin_confirmar` para el pago que no respondió a tiempo |

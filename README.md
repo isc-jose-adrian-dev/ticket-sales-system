@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (le falta la prueba en papel) y 16 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 17 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -85,7 +85,7 @@ Son las que más fácilmente se rompen al implementar. Todas están justificadas
 - **Reserva ajena → `404`**, no `403`, y se registra en logs ([ADR-0005](docs/adr/0005-404-en-recursos-ajenos.md)).
 - **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` con la reserva ya en `en_pago` devuelve el mismo `202`. Con otra cantidad, `409` con el id de la existente.
 - **La reserva en curso se busca antes de tomar boletos**; si fuera después, un reintento recibiría "no alcanzan" en lugar de su reserva.
-- **`en_pago` tiene su propio límite de 5 minutos** y la expiración de 10 minutos no lo toca. Un cobro exitoso fuera de plazo nunca se descarta: se marca `requiere_reembolso`.
+- **`en_pago` tiene su propio límite de 5 minutos** y la expiración de 10 minutos no lo toca. Un cobro exitoso fuera de plazo nunca se descarta: se marca `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, que **no es final**, para que el comprador no la dé por perdida.
 - **Idempotencia del pago:** la clave se genera **una sola vez**, al aceptar la solicitud, se guarda antes de publicar y se envía al proveedor en cada intento.
 - **Nunca llamar al proveedor de pagos dentro de una transacción de base de datos.**
 - **Transiciones de estado = actualizaciones condicionales** con estado de origen y plazo en el `WHERE`, verificando las filas modificadas ([ADR-0008](docs/adr/0008-actualizaciones-condicionales-con-plazo.md)). En transacciones que cambian estados, se actualiza primero `reserva` y después `boleto` (evita deadlocks), y la liberación filtra siempre por `reserva_id`.
@@ -169,7 +169,7 @@ stateDiagram-v2
     en_pago --> disponible: rechazado o 5 min sin respuesta
 ```
 
-Estados de la **reserva**: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
+Estados de la **reserva**: `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Los finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`; `pago_sin_confirmar` (el proveedor no respondió en 5 minutos) **no es final** y se resuelve a `requiere_reembolso` o a `expirada` ([ADR-0017](docs/adr/0017-estado-pago-sin-confirmar.md)). Tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
 
 **Boleto disponible** significa una sola cosa en todo el sistema (A2, A3 y A4 del diseño de base de datos): está `disponible`, o está en `hold` con su reserva vencida, o está en `en_pago` con más de 5 minutos sin respuesta. Escríbelo en un solo lugar del código.
 
@@ -215,6 +215,7 @@ Convenciones transversales:
 | Listado de eventos que crece y cambia con el tiempo | Paginación por cursor y `GET /eventos/{id}` | No se salta a una página ni hay total | [0014](docs/adr/0014-paginacion-por-cursor-y-consulta-de-evento.md) |
 | Errores que el cliente pueda corregir sin leer el servidor | Problem Details (RFC 9457) con `codigo` estable y todos los errores a la vez | Spring no lo hace por defecto: hay que configurarlo | [0015](docs/adr/0015-errores-con-problem-details.md) |
 | Dinero en el JSON | Número decimal con dos decimales, en MXN; el servidor calcula los totales | Un cliente JavaScript que haga aritmética con él puede perder exactitud | [0016](docs/adr/0016-dinero-como-numero-decimal.md) |
+| Pago que no responde a tiempo | Estado `pago_sin_confirmar`, no final, que se resuelve a `requiere_reembolso` o `expirada` | Un estado más y su transición | [0017](docs/adr/0017-estado-pago-sin-confirmar.md) |
 
 La tabla completa de trade-offs, con "lo revisaría si…", está en el [diseño del sistema](docs/03-system-design.md#7-trade-offs). Antes de cambiar una decisión, lee su ADR: dice qué supuesto la sostiene y cuándo se revisaría. Si la cambias, agrega un ADR nuevo en lugar de reescribir el anterior.
 
@@ -286,7 +287,7 @@ Detalles a tener presentes:
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
 │   ├── openapi.yaml             # contrato ejecutable de la API (OpenAPI 3.1)
-│   ├── adr/                     # decisiones de arquitectura (0001–0016)
+│   ├── adr/                     # decisiones de arquitectura (0001–0017)
 │   └── tasks/<ID>.md            # desglose en subtareas de cada tarea
 └── (código: pom.xml, src/ … llegan con T01)
 ```
@@ -310,7 +311,7 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 3. **Rate limit:** los valores (60/30 por minuto) son una propuesta inicial, no calculada a partir de las cuotas de los servicios.
 4. **IP real** detrás del proxy de Render: falta decidir cómo obtenerla (T27).
 5. **Compras repetidas:** nada impide pagar y volver a reservar; limitación aceptada.
-6. **Diseño de la API incompleto:** falta la prueba en papel del contrato (paso 7, parte B) en [05-api-design.md](docs/05-api-design.md), y validar [`docs/openapi.yaml`](docs/openapi.yaml) con un linter de OpenAPI.
+6. **Contrato aún sin código:** [`docs/openapi.yaml`](docs/openapi.yaml) pasó el linter de Redocly (queda una advertencia por no declarar `info.license`) y la prueba en papel, pero nada lo cumple todavía; el desvío se vigila en T22.
 7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2); el [diseño de base de datos](docs/04-database-design.md) sigue marcado "en progreso".
 8. **Usuario con ambos roles:** podría reservar boletos de su propio evento; la demo no crea usuarios con los dos roles (limitación aceptada).
 
@@ -326,4 +327,4 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
 - [Contrato OpenAPI](docs/openapi.yaml) — contrato ejecutable, fuente de verdad de la API
-- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0016
+- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0017

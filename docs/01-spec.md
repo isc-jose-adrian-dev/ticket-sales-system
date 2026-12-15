@@ -57,7 +57,7 @@ Filtro 80/20 ya acordado: lo que aporta señal técnica ante un entrevistador se
 | RF-06 | Una solicitud de pago aceptada a tiempo pasa el boleto a `en_pago` y se procesa de forma asíncrona vía cola de mensajes. Solicitar de nuevo el pago de una reserva que ya está en `en_pago` es seguro: responde igual y no repite nada |
 | RF-07 | Un mensaje de pago duplicado o reentregado no debe generar un segundo cobro ni una venta duplicada (idempotencia) |
 | RF-08 | El comprador recibe una notificación (log/evento) al confirmarse su compra |
-| RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso" |
+| RF-09 | Un boleto en `en_pago` sin respuesta del proveedor en 5 minutos se libera; un éxito posterior no concreta la venta y queda registrado como "requiere reembolso". Mientras el proveedor no responde, la reserva queda en un estado no final (`pago_sin_confirmar`), para que el comprador no la dé por perdida |
 | RF-10 | El comprador puede consultar el estado de su reserva y el resultado del pago |
 | RF-11 | Un comprador solo puede tener una reserva en curso (`activa` sin vencer o `en_pago`) por evento. Repetir la misma solicitud (misma cantidad) devuelve la reserva existente, para que un reintento tras una respuesta perdida no deje al comprador sin su id; con otra cantidad se rechaza |
 
@@ -108,6 +108,7 @@ Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `
 | Expiración de hold | Dado un hold sin solicitud de pago, cuando pasan 10 minutos, entonces el boleto vuelve a estado "disponible" automáticamente |
 | Pago a tiempo | Dada una solicitud de pago aceptada antes de que expire el hold, cuando pasa el minuto 10, entonces el boleto sigue en "en_pago" y no puede ser reservado por otro comprador |
 | Pago sin respuesta | Dado un boleto en "en_pago", cuando pasan 5 minutos sin respuesta del proveedor, entonces vuelve a "disponible" |
+| Pago sin confirmar | Dada una reserva en `en_pago` sin respuesta en 5 minutos, cuando el comprador la consulta, entonces ve `pago_sin_confirmar` (no final); si después el proveedor confirma el cobro, entonces ve `requiere_reembolso` |
 | Pago idempotente | Dado un mensaje de pago recibido dos veces, cuando se procesa el segundo, entonces no se genera un segundo cobro ni una segunda venta |
 | Reserva todo o nada | Dados 2 boletos disponibles, cuando un comprador solicita 3, entonces no se aparta ninguno y la respuesta indica que quedan 2 |
 | Concurrencia | Dadas dos solicitudes simultáneas por el último boleto disponible, cuando ambas llegan al mismo tiempo, entonces solo una obtiene el hold |

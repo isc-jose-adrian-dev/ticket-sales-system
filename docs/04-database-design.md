@@ -15,7 +15,7 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | A5 | Solicitar el pago | `POST /reservas/{id}/pago` | Lee la reserva; actualiza reserva y boletos e inserta en el outbox | Media | Atómica; solo el dueño y con la reserva vigente |
 | A6 | Publicar mensajes pendientes | Publicador del outbox | Lee los mensajes sin publicar y los marca como publicados | Periódica | No perder mensajes; puede haber duplicados |
 | A7 | Procesar el resultado del pago | Consumidor | Lee la reserva por id; actualiza reserva y boletos | Media | Idempotente |
-| A8 | Expirar reservas vencidas | Tarea de expiración | Busca reservas `activa` o `en_pago` fuera de plazo y libera sus boletos | Periódica | No pisa un pago que está cambiando de estado |
+| A8 | Expirar reservas vencidas | Tarea de expiración | Busca reservas `activa` (pasan a `expirada`) o `en_pago` (pasan a `pago_sin_confirmar`) fuera de plazo y libera sus boletos | Periódica | No pisa un pago que está cambiando de estado |
 | A9 | Consultar una reserva | `GET /reservas/{id}` | Lee la reserva por id y dueño | Media (consulta periódica tras pagar) | Una reserva ajena responde `404` |
 | A10 | Consultar un evento | `GET /eventos/{id}` | Lee un evento por id, aunque ya haya pasado, y cuenta sus boletos disponibles | Media | No escribe; puede ir atrasada respecto de los boletos |
 
@@ -78,7 +78,7 @@ Tablas y columnas en `snake_case` y en singular. Las restricciones y los índice
 | `id` | `UUID` | No | Clave primaria |
 | `comprador_id` | `UUID` | No | `sub` del token |
 | `evento_id` | `UUID` | No | FK a `evento` |
-| `estado` | `VARCHAR(20)` | No | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso` |
+| `estado` | `VARCHAR(20)` | No | `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso` |
 | `cantidad` | `INTEGER` | No | |
 | `importe` | `NUMERIC(12,2)` | No | Total al momento de reservar |
 | `expira_en` | `TIMESTAMPTZ` | No | Límite para solicitar el pago |
@@ -125,7 +125,7 @@ La base debe rechazar datos inválidos aunque el código tenga un error. Además
 | `reserva` | `ck_reserva_cantidad` | `cantidad` entre 1 y 3 |
 | `reserva` | `ck_reserva_importe` | `importe > 0` |
 | `reserva` | `ck_reserva_pago_completo` | `clave_idempotencia` y `pago_solicitado_en` son ambos nulos o ambos no nulos |
-| `reserva` | `ck_reserva_pago_estado` | En `activa` son nulos; en `en_pago`, `pagada`, `rechazada` y `requiere_reembolso` son obligatorios; en `expirada`, cualquiera |
+| `reserva` | `ck_reserva_pago_estado` | En `activa` son nulos; en `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada` y `requiere_reembolso` son obligatorios; en `expirada`, cualquiera |
 | `boleto` | `ck_boleto_estado` | `estado` es uno de los valores definidos |
 | `boleto` | `ck_boleto_reserva` | `reserva_id` es nulo si y solo si `estado` es `disponible` |
 
@@ -187,11 +187,12 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 | `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si ya está `en_pago` es un reintento (`202`); si expiró o terminó, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
-| `en_pago` a `expirada` (A8) | Pasados los 5 minutos | No hacer nada |
+| `en_pago` a `pago_sin_confirmar` (A8) | Pasados los 5 minutos | No hacer nada |
+| `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
 
 El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
 
-**Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `expirada`, y libera los boletos que aún sean de esa reserva.
+**Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, y libera los boletos que aún sean de esa reserva.
 
 ### Reglas de toda transacción que cambia estados
 
@@ -235,7 +236,7 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Hallazgos
 
-1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
+1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
 2. **La liberación filtra por `reserva_id`.** La tarea de expiración libera los boletos de una reserva con `WHERE reserva_id = ?` y nunca por evento, para no tocar los que otro comprador ya tomó.
 
 ### Pendiente para la fase de diseño de la API
