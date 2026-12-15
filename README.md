@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API (le falta el paso 7, el contrato OpenAPI) y 16 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (le falta la prueba en papel) y 16 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -44,7 +44,7 @@ Lectura recomendada, en este orden (unos 45 minutos):
 | 1 | Este README | Visión general y mapa |
 | 2 | [Spec](docs/01-spec.md) | **Qué** debe hacer el sistema: requisitos `RF-xx`/`RNF`, criterios de aceptación |
 | 3 | [Diseño del sistema](docs/03-system-design.md) | **Cómo** y **por qué**: arquitectura, flujos, decisiones y trade-offs |
-| 4 | [Diseño de la API](docs/05-api-design.md) | Contrato de cada endpoint, errores y convenciones |
+| 4 | [Diseño de la API](docs/05-api-design.md) | Contrato de cada endpoint, errores y convenciones; el contrato ejecutable está en [`docs/openapi.yaml`](docs/openapi.yaml) |
 | 5 | [Diseño de base de datos](docs/04-database-design.md) | Esquema, restricciones, índices, concurrencia y migraciones |
 | 6 | [Backlog](docs/02-backlog-tasks.md) | Qué construir, en qué orden y cómo se valida cada tarea |
 | 7 | [ADRs](docs/adr/) | Las decisiones más difíciles de revertir, una por archivo |
@@ -175,7 +175,7 @@ Estados de la **reserva**: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada
 
 ## API
 
-Todas las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. Swagger UI y las rutas operativas quedan fuera de él. Contrato completo (campos, validaciones y errores) en el [diseño de la API](docs/05-api-design.md).
+Todas las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. Swagger UI y las rutas operativas quedan fuera de él. Contrato completo (campos, validaciones y errores) en el [diseño de la API](docs/05-api-design.md). El contrato ejecutable, fuente de verdad, está en [`docs/openapi.yaml`](docs/openapi.yaml).
 
 | Endpoint | Acceso | Respuestas principales |
 | --- | --- | --- |
@@ -269,6 +269,7 @@ Detalles a tener presentes:
 - **Una tarea del backlog = una rama = un PR.** El nombre de la rama sugerida está en el backlog. La rama parte de `origin/main`; `main` exige que el check de CI pase antes del merge.
 - **Una subtarea = un commit**, con [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `test:`, `refactor:`, `docs:`, `chore:`, `ci:`). Cada tarea se desglosa en `docs/tasks/<ID>.md`.
 - **TDD** en las tareas de tipo Código. La columna "Pistas TDD" del backlog lista los casos incómodos a cubrir (concurrencia, reintentos, plazos, fallos de servicios externos). Las tareas de Infraestructura y Configuración se validan manualmente con su checklist.
+- **El contrato manda.** [`docs/openapi.yaml`](docs/openapi.yaml) se escribió antes que el código y es la fuente de verdad: el código lo cumple, no lo define. Una prueba compara el OpenAPI generado con el escrito y las pruebas de integración validan cada respuesta contra su esquema.
 - **El diseño evoluciona por escrito.** Un cambio de comportamiento se refleja en el mismo PR en spec, backlog y los diseños afectados; una decisión difícil de revertir lleva un ADR.
 - **Secretos:** nunca se versionan (`.env*`, claves, `application-secrets.*` están en `.gitignore`); solo `.env.example`. Toda la configuración de servicios externos va por variables de entorno. La configuración del realm de Keycloak **sí** se guarda en el repositorio, porque Cloud-IAM Freemium no ofrece respaldo ni exportación.
 - **Pruebas de concurrencia** con N hilos simultáneos (0 sobreventas): son la evidencia central del proyecto.
@@ -284,6 +285,7 @@ Detalles a tener presentes:
 │   ├── 03-system-design.md      # arquitectura, flujos, decisiones, trade-offs
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
+│   ├── openapi.yaml             # contrato ejecutable de la API (OpenAPI 3.1)
 │   ├── adr/                     # decisiones de arquitectura (0001–0016)
 │   └── tasks/<ID>.md            # desglose en subtareas de cada tarea
 └── (código: pom.xml, src/ … llegan con T01)
@@ -308,7 +310,7 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 3. **Rate limit:** los valores (60/30 por minuto) son una propuesta inicial, no calculada a partir de las cuotas de los servicios.
 4. **IP real** detrás del proxy de Render: falta decidir cómo obtenerla (T27).
 5. **Compras repetidas:** nada impide pagar y volver a reservar; limitación aceptada.
-6. **Diseño de la API incompleto:** falta el paso 7 de [05-api-design.md](docs/05-api-design.md) (contrato OpenAPI ejecutable y prueba en papel).
+6. **Diseño de la API incompleto:** falta la prueba en papel del contrato (paso 7, parte B) en [05-api-design.md](docs/05-api-design.md), y validar [`docs/openapi.yaml`](docs/openapi.yaml) con un linter de OpenAPI.
 7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2); el [diseño de base de datos](docs/04-database-design.md) sigue marcado "en progreso".
 8. **Usuario con ambos roles:** podría reservar boletos de su propio evento; la demo no crea usuarios con los dos roles (limitación aceptada).
 
@@ -323,4 +325,5 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 - [Diseño del sistema](docs/03-system-design.md) — arquitectura, flujos, decisiones y trade-offs
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
+- [Contrato OpenAPI](docs/openapi.yaml) — contrato ejecutable, fuente de verdad de la API
 - [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0016

@@ -90,7 +90,7 @@ El diagrama completo, la autenticación, la demo pública y las decisiones de di
 
 ## Interfaz de la API
 
-Seis endpoints: crear evento, consultar eventos (listado paginado) y consultar un evento (ambos públicos), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, validaciones y errores) en el [diseño de la API](05-api-design.md).
+Seis endpoints: crear evento, consultar eventos (listado paginado) y consultar un evento (ambos públicos), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, validaciones y errores) en el [diseño de la API](05-api-design.md). El contrato ejecutable está en [`openapi.yaml`](openapi.yaml).
 
 ## Modelo de datos (alto nivel)
 
