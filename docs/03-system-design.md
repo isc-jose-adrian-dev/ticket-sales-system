@@ -1,6 +1,6 @@
 # Diseño del sistema - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-12 · Estado: diseñado, sin implementar*
 
 ## 1. Contexto y objetivos
 
@@ -52,7 +52,7 @@ Es un **monolito modular**: el publicador, el consumidor y la tarea de expiraci�
 | Reserva | id, comprador_id, evento_id, estado, cantidad, importe, expira_en, pago_solicitado_en, clave_idempotencia | Aparta uno o más boletos de **un mismo evento**; comparten plazo y pago |
 | Mensaje outbox | id, reserva_id, contenido, publicado_en | Se guarda en la misma transacción que el cambio a `en_pago` |
 
-Estados de la reserva: `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
+Estados de la reserva: `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Los finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`; `pago_sin_confirmar` (el proveedor no respondió en 5 minutos) **no es final** y se resuelve a `requiere_reembolso` o a `expirada` ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)). La reserva tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
 
 Estados de un boleto:
 
@@ -77,19 +77,27 @@ Decisiones sobre el modelo:
 
 | Endpoint | Acceso | Respuestas principales |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | 201; 400 si los datos son inválidos o la capacidad supera el límite |
-| `GET /eventos` | Público | 200 |
-| `POST /reservas` | `buyer` | 201; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o ya hay una reserva en curso para el evento |
+| `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y `Location` hacia `/eventos/{id}`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
+| `GET /eventos` | Público | 200 con una página (ordenada por `fecha`, paginación por cursor); lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
+| `GET /eventos/{id}` | Público | 200, también si el evento ya pasó; 404 |
+| `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; 422 si el evento no existe; 409 si ya pasó |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202; 404; 409 si la reserva expiró |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
 
 Reglas:
 
 - **La identidad sale del token**, nunca del cuerpo. `POST /reservas` recibe solo `eventoId` y `cantidad`; si recibiera el comprador, cualquiera podría reservar a nombre de otro.
 - **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
-- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
+- **Roles por operación.** Cada endpoint exige un rol; un token con ambos roles puede hacer lo que permita cualquiera, y un `organizer` recibe `403` en los endpoints de compra. La matriz completa está en el [diseño de la API](05-api-design.md#6-seguridad-en-el-contrato).
+- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
 - **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
-- **Consulta pública.** `GET /eventos` no exige token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Consulta pública.** `GET /eventos` y `GET /eventos/{id}` no exigen token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
+- **Contrato ejecutable.** El contrato se escribe en [`openapi.yaml`](openapi.yaml) antes que el código y es la fuente de verdad; el código lo cumple y una prueba compara ambos. Ver el [diseño de la API](05-api-design.md#7-contrato-ejecutable).
+- **Versión.** Las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. Ver el [diseño de la API](05-api-design.md#52-versionado).
+- **Paginación por cursor.** `GET /eventos` entrega una página a la vez, ordenada por `fecha`. El cursor es opaco y estable aunque el conjunto cambie con el tiempo (los eventos salen al llegar su hora). Ver el [diseño de la API](05-api-design.md#35-paginación-del-listado) y el [ADR-0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md).
+- **Errores.** Todos usan el formato `application/problem+json` con un `codigo` estable, y una validación devuelve todos sus errores a la vez. El catálogo está en el [diseño de la API](05-api-design.md#4-errores) y la decisión en el [ADR-0015](adr/0015-errores-con-problem-details.md).
+- **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero) y el [ADR-0016](adr/0016-dinero-como-numero-decimal.md).
+- **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md) y la decisión en el [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md).
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
 
 ## 5. Flujos principales
@@ -100,7 +108,11 @@ Valida token y rol, guarda el evento y crea sus boletos **en la misma transacci�
 
 ### `GET /eventos`
 
-Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el resultado con vencimiento. Si Redis no responde, responde desde PostgreSQL.
+Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el resultado con vencimiento. Cada página (cursor y límite) es una entrada del cache. Si Redis no responde, responde desde PostgreSQL.
+
+### `GET /eventos/{id}`
+
+Consulta PostgreSQL por clave primaria, sin cache, y cuenta los boletos disponibles del evento. Devuelve el evento aunque ya haya pasado, para que el comprador pueda ver el de una reserva anterior.
 
 ### `POST /reservas`
 
@@ -111,10 +123,14 @@ Cache-aside: busca en Redis; si no está, consulta PostgreSQL y guarda el result
 4. Valida los datos (1 a 3)         -> 400
 5. En UNA transacción:
      expira la reserva vencida del comprador, si la hay
+     si ya tiene una en curso       -> 200 con ella (misma cantidad) o 409 (otra)
+     comprueba que el evento exista      -> 422
+     y que no haya pasado                -> 409
      toma los boletos libres        -> 409 si no alcanzan
-     crea la reserva                -> 409 si ya tiene una en curso
+     crea la reserva                -> si el índice la rechaza por una carrera,
+                                       deshace y repite la comprobación anterior
 6. Después del commit, invalida el cache
-<- 201 con el id de la reserva
+<- 201 con la reserva (200 si era un reintento)
 ```
 
 Se rechaza primero lo barato, antes de tocar la base de datos.
@@ -137,7 +153,8 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 1. Recibe "pago solicitado"
 2. Comprueba que la reserva siga en en_pago y dentro de 5 minutos
      si no: no cobra; consulta al proveedor por la clave y,
-            si ya hubo cobro, marca requiere_reembolso
+            si ya hubo cobro, marca requiere_reembolso;
+            si no hubo cobro, marca expirada (estaba en pago_sin_confirmar)
 3. Llama al proveedor con la clave de idempotencia
 4. Éxito: reserva pagada y boletos vendidos; se registra la notificación
    Rechazo: reserva rechazada y boletos disponibles
@@ -171,7 +188,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** Dos peticiones simultáneas del mismo comprador. `SKIP LOCKED` no ayuda: bloquea filas existentes y aquí aún no hay ninguna.
 
-**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md).
+**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador y se busca su reserva en curso: si la cantidad coincide se devuelve (`200`, un reintento) y si difiere se responde `409`. La búsqueda va **antes** de tomar boletos: si fuera después, un reintento con pocos boletos restantes recibiría un `409` de "no alcanzan" en lugar de su reserva. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md), [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](05-api-design.md#reintento-de-post-reservas).
 
 **Alternativa descartada.** Consulta previa o trigger: ninguno ve la fila no confirmada de otra transacción.
 
@@ -179,7 +196,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** El comprador solicita el pago en el minuto 9:59 y el mensaje se procesa en el 10:03; la expiración liberaría el boleto con un cobro en curso.
 
-**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md).
+**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, un estado no final que se resuelve después. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md) y [ADR-0017](adr/0017-estado-pago-sin-confirmar.md).
 
 **Costo.** Un boleto puede quedar apartado hasta unos 15 minutos.
 
@@ -187,20 +204,21 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** El cobro sale bien, la aplicación se cae antes de guardar y RabbitMQ reentrega el mensaje.
 
-**Decisión.** Clave de idempotencia generada **una sola vez** al aceptar la solicitud, guardada antes de publicar y enviada al proveedor en cada intento. El proveedor devuelve el resultado original sin cobrar de nuevo y la base no registra otra venta.
+**Decisión.** Clave de idempotencia generada **una sola vez** al aceptar la solicitud, guardada antes de publicar y enviada al proveedor en cada intento. El proveedor devuelve el resultado original sin cobrar de nuevo y la base no registra otra venta. Ver [ADR-0010](adr/0010-clave-de-idempotencia-del-pago.md).
 
 ### 6.6 Entrega de mensajes
 
 **Problema (dual write).** Guardar en PostgreSQL y publicar en RabbitMQ son dos sistemas sin transacción común. Guardar y luego publicar puede dejar la reserva en `en_pago` sin nadie que la procese; publicar y luego guardar puede cobrar algo que figura como no pagado.
 
-**Decisión.** Transactional Outbox. Ver [ADR-0004](adr/0004-transactional-outbox.md).
+**Decisión.** Transactional Outbox. Ver [ADR-0004](adr/0004-transactional-outbox.md); los reintentos y la Dead Letter Queue están en el [ADR-0012](adr/0012-reintentos-y-dead-letter-queue.md).
 
 - La entrega es "al menos una vez": puede haber duplicados y la clave de idempotencia los cubre.
 - Fallos temporales: hasta 3 intentos con pausa creciente y después Dead Letter Queue. Mensajes mal formados: directo a la Dead Letter Queue.
 
 ### 6.7 Cache de disponibilidad
 
-- Cache-aside, TTL de **30 segundos**, configurable.
+- Cache-aside, TTL de **30 segundos**, configurable. Ver [ADR-0011](adr/0011-cache-de-disponibilidad-la-base-decide.md).
+- El listado se pagina por cursor, así que hay una entrada por cursor y límite. Se invalidan incrementando un número de versión que forma parte de la clave, en lugar de borrar cada entrada; las anteriores vencen solas por el TTL.
 - Se invalida después del commit. El vencimiento de un hold no invalida nada: el TTL limita el atraso.
 - Redis caído: responde desde PostgreSQL, con un tiempo de espera corto hacia Redis.
 - Las reservas deciden **siempre** contra PostgreSQL: el cache sirve para mostrar, la base de datos sirve para decidir.
@@ -227,9 +245,13 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | Control en la base de datos | `synchronized` | Funciona con varias instancias | La lógica depende de la base | La fuente de verdad cambiara de sistema |
 | `SKIP LOCKED` | Bloqueo optimista o con espera | Poca espera con mucha competencia | Algún 409 evitable | Se eligieran butacas concretas |
 | Índice único parcial | Consulta previa o trigger | La unicidad queda garantizada | Expirar antes de insertar | La regla permitiera varias reservas |
+| Clave natural (comprador, evento) para reintentar la reserva | Header `Idempotency-Key` | Sin guardar claves ni definir su vigencia | No distingue un reintento de una segunda petición con la misma cantidad | Un cliente no pudiera apoyarse en esa pareja |
+| Listar los eventos agotados con disponibilidad 0 | Ocultarlos | El evento no aparece y desaparece cuando expiran holds | Listado algo más largo | Hubiera muchos eventos agotados que filtrar |
 | Expiración al consultar y reservar | Depender solo de la tarea | Correcto aunque la app haya dormido | Consultas más complejas | Afectara el rendimiento |
 | Cache con TTL de 30 s | Sin cache o TTL largo | Menos carga en la base | Datos algo atrasados | La medición mostrara que no ayuda |
 | Consulta pública | Exigir sesión | La demo se ve sin registrarse | Más expuesta a abuso | Los datos fueran sensibles |
+| Paginación por cursor | Por desplazamiento | Estable aunque el conjunto cambie con el tiempo | Consulta, cursor opaco e índice propios; no se puede saltar a una página | Hubiera una interfaz que necesitara ir a una página concreta |
+| `GET /eventos/{id}` | Copiar el nombre del evento en la reserva | La reserva no depende de la forma del evento | Un endpoint más | El evento tuviera datos que no deban ser públicos |
 | 404 en recursos ajenos | 403 | No se revela qué existe | Depurar cuesta más | La existencia no fuera sensible |
 | Rate limit en memoria | Redis | Sin llamadas ni cuota extra | No se comparte y se pierde al reiniciar | Hubiera más de una instancia |
 | Monolito modular | Microservicios | Menos operación | Todo se despliega junto | Equipos o cargas necesitaran separarse |
@@ -239,11 +261,12 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 ## 8. Riesgos y preguntas abiertas
 
 1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
-2. **Pago solicitado dos veces:** la API aún no define qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`.
+2. ~~**Pago solicitado dos veces**~~ **(resuelto):** si la reserva ya está en `en_pago`, `POST /reservas/{id}/pago` responde `202` con el mismo `Location` sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
 3. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
 4. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
 5. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.
 6. **Compras repetidas:** nada impide pagar y volver a reservar; es una limitación aceptada.
+7. **Usuario con ambos roles:** podría reservar boletos de su propio evento. La demo no crea usuarios con los dos roles; se acepta como limitación.
 
 ## 9. Índice de ADRs
 
@@ -258,3 +281,11 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | [0007](adr/0007-fk-en-boleto-hacia-reserva.md) | Relacionar el boleto con su reserva mediante una clave foránea en el boleto |
 | [0008](adr/0008-actualizaciones-condicionales-con-plazo.md) | Actualizaciones condicionales con el plazo en el `WHERE` |
 | [0009](adr/0009-comprador-sin-tabla-propia.md) | Comprador identificado por el token, sin tabla propia |
+| [0010](adr/0010-clave-de-idempotencia-del-pago.md) | Clave de idempotencia del pago, generada una sola vez |
+| [0011](adr/0011-cache-de-disponibilidad-la-base-decide.md) | Cache de disponibilidad en Redis; el cache muestra y la base de datos decide |
+| [0012](adr/0012-reintentos-y-dead-letter-queue.md) | Reintentos limitados y Dead Letter Queue para los mensajes de pago |
+| [0013](adr/0013-reintento-de-reserva-con-clave-natural.md) | Reintento de `POST /reservas` con clave natural (comprador, evento) |
+| [0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md) | Paginación del listado por cursor y consulta de un evento por id |
+| [0015](adr/0015-errores-con-problem-details.md) | Errores con Problem Details y un `codigo` estable |
+| [0016](adr/0016-dinero-como-numero-decimal.md) | Los montos viajan como número decimal con dos decimales, en MXN |
+| [0017](adr/0017-estado-pago-sin-confirmar.md) | Estado `pago_sin_confirmar` para el pago que no respondió a tiempo |

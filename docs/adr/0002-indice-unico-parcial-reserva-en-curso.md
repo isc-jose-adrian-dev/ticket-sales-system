@@ -25,3 +25,7 @@ Un índice parcial no puede comparar contra la hora actual, así que una reserva
 - Costo: hay que expirar la reserva vencida antes de insertar.
 - La prueba de concurrencia del ADR-0001 debe usar compradores distintos; con el mismo, esta regla los rechazaría y no se probaría la sobreventa.
 - Limitación aceptada: nada impide pagar y volver a reservar.
+
+## Actualización (2026-12-12)
+
+El diseño de la API precisó la respuesta: antes de tomar boletos se busca la reserva en curso del comprador. Si la cantidad coincide, es un reintento y se devuelve esa reserva (`200`); si difiere, `409` con el id de la reserva existente. El índice sigue siendo la garantía final: si dos peticiones compiten, la que pierde repite la búsqueda y recibe la reserva ganadora. Ver el [ADR-0013](0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](../05-api-design.md#reintento-de-post-reservas).

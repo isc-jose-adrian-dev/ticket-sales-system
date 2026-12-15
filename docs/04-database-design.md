@@ -9,14 +9,15 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | ID | Operación | Origen | Lee / escribe | Frecuencia | Garantía que necesita |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Crear un evento y sus boletos | `POST /eventos` | Inserta 1 evento y N boletos | Muy baja | Atómica: no existe un evento a medias |
-| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee eventos y cuenta boletos disponibles por evento | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
-| A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
+| A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee los eventos que no han pasado (`fecha` posterior a ahora) y cuenta boletos disponibles por evento, de una página a la vez (cursor sobre `fecha` e `id`) | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
+| A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, busca su reserva en curso (un reintento la recibe de vuelta), comprueba que el evento exista y no haya pasado, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
 | A4 | Contar los boletos que quedan | Respuesta `409` de `POST /reservas` | Cuenta boletos disponibles de un evento | Baja | Informativa: puede cambiar al instante siguiente |
 | A5 | Solicitar el pago | `POST /reservas/{id}/pago` | Lee la reserva; actualiza reserva y boletos e inserta en el outbox | Media | Atómica; solo el dueño y con la reserva vigente |
 | A6 | Publicar mensajes pendientes | Publicador del outbox | Lee los mensajes sin publicar y los marca como publicados | Periódica | No perder mensajes; puede haber duplicados |
 | A7 | Procesar el resultado del pago | Consumidor | Lee la reserva por id; actualiza reserva y boletos | Media | Idempotente |
-| A8 | Expirar reservas vencidas | Tarea de expiración | Busca reservas `activa` o `en_pago` fuera de plazo y libera sus boletos | Periódica | No pisa un pago que está cambiando de estado |
+| A8 | Expirar reservas vencidas | Tarea de expiración | Busca reservas `activa` (pasan a `expirada`) o `en_pago` (pasan a `pago_sin_confirmar`) fuera de plazo y libera sus boletos | Periódica | No pisa un pago que está cambiando de estado |
 | A9 | Consultar una reserva | `GET /reservas/{id}` | Lee la reserva por id y dueño | Media (consulta periódica tras pagar) | Una reserva ajena responde `404` |
+| A10 | Consultar un evento | `GET /eventos/{id}` | Lee un evento por id, aunque ya haya pasado, y cuenta sus boletos disponibles | Media | No escribe; puede ir atrasada respecto de los boletos |
 
 La frecuencia es una estimación relativa, no una medición.
 
@@ -77,7 +78,7 @@ Tablas y columnas en `snake_case` y en singular. Las restricciones y los índice
 | `id` | `UUID` | No | Clave primaria |
 | `comprador_id` | `UUID` | No | `sub` del token |
 | `evento_id` | `UUID` | No | FK a `evento` |
-| `estado` | `VARCHAR(20)` | No | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso` |
+| `estado` | `VARCHAR(20)` | No | `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso` |
 | `cantidad` | `INTEGER` | No | |
 | `importe` | `NUMERIC(12,2)` | No | Total al momento de reservar |
 | `expira_en` | `TIMESTAMPTZ` | No | Límite para solicitar el pago |
@@ -105,7 +106,7 @@ Tablas y columnas en `snake_case` y en singular. Las restricciones y los índice
 ### Decisiones
 
 - **Claves.** `UUID` versión 7, generado por la aplicación, en lo que viaja por la API (`evento`, `reserva`). `BIGINT` en las tablas internas. El UUID dificulta adivinar ids, pero el acceso se controla validando al dueño.
-- **Dinero.** `NUMERIC`, exacto; en Java, `BigDecimal`. Se descartó el punto flotante por impreciso y los enteros en centavos por el riesgo de olvidar la conversión.
+- **Dinero.** `NUMERIC`, exacto; en Java, `BigDecimal`. Se descartó el punto flotante por impreciso y los enteros en centavos por el riesgo de olvidar la conversión. La moneda es siempre MXN y no se guarda en una columna; en la API los montos viajan como número decimal con dos decimales (ver el [diseño de la API](05-api-design.md#51-dinero)).
 - **Fechas.** `TIMESTAMPTZ`, que representa un instante sin depender de la zona horaria de cada máquina; en Java, `Instant`.
 - **Estados.** `VARCHAR` con `CHECK`. Los define el código, así que una tabla catálogo no evitaría desplegar y un `ENUM` de PostgreSQL no permite quitar valores.
 - **Redundancias deliberadas.** `reserva.cantidad` y `reserva.evento_id` podrían deducirse de sus boletos mientras los tiene, pero deben conservarse cuando se liberan.
@@ -124,7 +125,7 @@ La base debe rechazar datos inválidos aunque el código tenga un error. Además
 | `reserva` | `ck_reserva_cantidad` | `cantidad` entre 1 y 3 |
 | `reserva` | `ck_reserva_importe` | `importe > 0` |
 | `reserva` | `ck_reserva_pago_completo` | `clave_idempotencia` y `pago_solicitado_en` son ambos nulos o ambos no nulos |
-| `reserva` | `ck_reserva_pago_estado` | En `activa` son nulos; en `en_pago`, `pagada`, `rechazada` y `requiere_reembolso` son obligatorios; en `expirada`, cualquiera |
+| `reserva` | `ck_reserva_pago_estado` | En `activa` son nulos; en `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada` y `requiere_reembolso` son obligatorios; en `expirada`, cualquiera |
 | `boleto` | `ck_boleto_estado` | `estado` es uno de los valores definidos |
 | `boleto` | `ck_boleto_reserva` | `reserva_id` es nulo si y solo si `estado` es `disponible` |
 
@@ -145,6 +146,7 @@ Las restricciones llevan nombre para que la aplicación pueda reconocer cuál se
 | Regla | Quién la protege | Por qué |
 | --- | --- | --- |
 | Capacidad máxima de 1,000 boletos por evento (configurable) | Validación de la API (`400`) | Es un límite por recursos gratuitos, no una regla de negocio |
+| La `fecha` de un evento es posterior al momento de su creación | Validación de la API (`400`) | Depende del reloj; un `CHECK` solo se evalúa al escribir |
 | Los boletos de un evento no superan su capacidad | Transacción de creación y pruebas | Cruza varias filas; exigiría triggers |
 | Una reserva en curso tiene tantos boletos como `cantidad` | Transacción de reserva y pruebas | Igual que la anterior |
 | Un `hold` vencido cuenta como disponible | Consultas | Depende del tiempo y de otra tabla; un `CHECK` solo se evalúa al escribir |
@@ -155,7 +157,8 @@ Las claves primarias y las restricciones únicas del paso 4 ya crean sus índice
 
 | Índice | Definición | Accesos | Razón |
 | --- | --- | --- | --- |
-| `ix_boleto_evento_estado` | `boleto (evento_id, estado)` | A2, A3, A4 | Buscar y contar boletos de un evento |
+| `ix_boleto_evento_estado` | `boleto (evento_id, estado)` | A2, A3, A4, A10 | Buscar y contar boletos de un evento |
+| `ix_evento_fecha_id` | `evento (fecha, id)` | A2 | Listar los eventos futuros por fecha, con paginación por cursor |
 | `ix_boleto_reserva` | `boleto (reserva_id)` donde `reserva_id` no es nulo | A5, A7, A8 | Actualizar los boletos de una reserva; las FK no crean índice |
 | `ix_reserva_activa_vence` | `reserva (expira_en)` donde `estado = 'activa'` | A8 | Holds vencidos |
 | `ix_reserva_en_pago_desde` | `reserva (pago_solicitado_en)` donde `estado = 'en_pago'` | A8 | Pagos sin respuesta en 5 minutos |
@@ -163,9 +166,9 @@ Las claves primarias y las restricciones únicas del paso 4 ya crean sus índice
 
 Los índices parciales solo contienen las filas que la consulta necesita, así que no crecen con el historial.
 
-**No se indexa:** `evento` (pocas filas) ni `reserva.evento_id` (ningún acceso filtra solo por él). A9 usa la clave primaria.
+**No se indexa** `reserva.evento_id` (ningún acceso filtra solo por él). A9 y A10 usan la clave primaria. `evento` sí lleva un índice por `(fecha, id)`: no hay un tope de cuántos eventos se pueden crear y el listado se pagina por cursor sobre esas columnas.
 
-**Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que cuenta boletos de todos los eventos, aproveche el índice. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
+**Por verificar** con `EXPLAIN ANALYZE` cuando haya datos: que A2, que ordena los eventos por fecha y cuenta los boletos de los de la página, aproveche los índices. El costo asumido es que cada cambio de `estado` en un boleto actualiza `ix_boleto_evento_estado`.
 
 ## 6. Concurrencia y transacciones
 
@@ -173,7 +176,7 @@ Aislamiento `READ COMMITTED`, el predeterminado de PostgreSQL. La seguridad la d
 
 ### Tomar boletos (A3)
 
-`SELECT ... FOR UPDATE SKIP LOCKED` sobre las filas de `boleto` ([ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md)), y `uq_reserva_en_curso` contra dos peticiones del mismo comprador.
+`SELECT ... FOR UPDATE SKIP LOCKED` sobre las filas de `boleto` ([ADR-0001](adr/0001-skip-locked-para-reservar-boletos.md)), y `uq_reserva_en_curso` contra dos peticiones del mismo comprador. Antes de tomar boletos se busca la reserva en curso del comprador, para que un reintento la reciba de vuelta; si el índice rechaza la inserción por una carrera, se deshace la transacción y se repite esa búsqueda, que ahora sí la encuentra.
 
 ### Cambios de estado de una reserva
 
@@ -181,14 +184,15 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 
 | Transición | Condición | Si modifica 0 filas |
 | --- | --- | --- |
-| `activa` a `en_pago` (A5) | Dentro de `expira_en` | No se acepta el pago |
+| `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si ya está `en_pago` es un reintento (`202`); si expiró o terminó, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
-| `en_pago` a `expirada` (A8) | Pasados los 5 minutos | No hacer nada |
+| `en_pago` a `pago_sin_confirmar` (A8) | Pasados los 5 minutos | No hacer nada |
+| `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
 
 El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
 
-**Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `expirada`, y libera los boletos que aún sean de esa reserva.
+**Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, y libera los boletos que aún sean de esa reserva.
 
 ### Reglas de toda transacción que cambia estados
 
@@ -205,11 +209,12 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V1__crear_evento` | T09 | Tabla `evento` y sus restricciones |
 | `V2__crear_boleto` | T11 | Tabla `boleto` sin `reserva_id`, `ck_boleto_estado` e `ix_boleto_evento_estado` |
 | `V3__crear_reserva` | T13 | Tabla `reserva` sin las columnas de pago, `boleto.reserva_id`, `ck_boleto_reserva`, la FK compuesta e `ix_boleto_reserva` |
-| `V4__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
-| `V5__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
-| `V6__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
-| `V7__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
-| `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
+| `V4__indice_evento_fecha` | T12 | `ix_evento_fecha_id` |
+| `V5__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
+| `V6__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
+| `V7__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
+| `V8__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
+| `V9__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
 
 La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
 
@@ -231,9 +236,9 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Hallazgos
 
-1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
+1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
 2. **La liberación filtra por `reserva_id`.** La tarea de expiración libera los boletos de una reserva con `WHERE reserva_id = ?` y nunca por evento, para no tocar los que otro comprador ya tomó.
 
 ### Pendiente para la fase de diseño de la API
 
-- Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago` (pregunta 2 del [diseño](03-system-design.md#8-riesgos-y-preguntas-abiertas)). El esquema lo soporta: la actualización condicional modifica 0 filas.
+- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** `202` con el mismo `Location`, sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta, pero que la actualización condicional modifique 0 filas **no basta** para decidir: puede significar que ya estaba en `en_pago` (`202`) o que expiró o terminó (`409`), así que hay que releer la reserva.
