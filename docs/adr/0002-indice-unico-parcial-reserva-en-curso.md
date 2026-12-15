@@ -28,4 +28,4 @@ Un índice parcial no puede comparar contra la hora actual, así que una reserva
 
 ## Actualización (2026-12-12)
 
-El diseño de la API precisó la respuesta: antes de tomar boletos se busca la reserva en curso del comprador. Si la cantidad coincide, es un reintento y se devuelve esa reserva (`200`); si difiere, `409` con el id de la reserva existente. El índice sigue siendo la garantía final: si dos peticiones compiten, la que pierde repite la búsqueda y recibe la reserva ganadora. Ver el [diseño de la API](../05-api-design.md#reintento-de-post-reservas).
+El diseño de la API precisó la respuesta: antes de tomar boletos se busca la reserva en curso del comprador. Si la cantidad coincide, es un reintento y se devuelve esa reserva (`200`); si difiere, `409` con el id de la reserva existente. El índice sigue siendo la garantía final: si dos peticiones compiten, la que pierde repite la búsqueda y recibe la reserva ganadora. Ver el [ADR-0013](0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](../05-api-design.md#reintento-de-post-reservas).
