@@ -26,3 +26,7 @@ El hold dura 10 minutos. Si el comprador solicita el pago en el minuto 9:59 y el
 - Costo: un boleto puede estar apartado hasta unos 15 minutos y hay un estado más que probar.
 - Los reembolsos están fuera de alcance: el caso queda marcado y registrado, no resuelto.
 - Se revisaría si el proveedor respondiera de forma inmediata.
+
+## Actualización (2026-12-14)
+
+Sin respuesta en 5 minutos, la reserva ya no pasa a `expirada`: pasa a `pago_sin_confirmar`, un estado no final que se resuelve después a `requiere_reembolso` o a `expirada`. Ver el [ADR-0017](0017-estado-pago-sin-confirmar.md).
