@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API (le faltan dos pasos) y 9 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API (le falta el paso 7, el contrato OpenAPI) y 16 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -71,7 +71,7 @@ El pago es **simulado**: no hay integración con pasarelas reales.
 | Actor | Rol en Keycloak | Qué hace |
 | --- | --- | --- |
 | Visitante | Sin autenticación | Consulta eventos y disponibilidad |
-| Organizador | `organizer` | Crea eventos |
+| Organizador | `organizer` | Crea eventos; no puede reservar ni comprar (`403` en los endpoints de compra) |
 | Comprador | `buyer` | Reserva, paga y consulta sus reservas |
 
 ## Reglas de negocio que no se pueden olvidar
@@ -81,6 +81,7 @@ Son las que más fácilmente se rompen al implementar. Todas están justificadas
 - **El tiempo manda, no la tarea de expiración.** Render gratuito suspende la app tras 15 min sin tráfico, así que la tarea programada puede no correr. La fuente de verdad es la fecha límite guardada (`expira_en`): un boleto con hold vencido **cuenta como disponible y puede reservarse** aunque nadie lo haya liberado; y `GET /reservas/{id}` calcula `expirada` al leer. **Un `GET` nunca escribe.**
 - **Todo o nada.** Una reserva aparta todos los boletos pedidos o ninguno.
 - **La identidad sale del token** (`sub`), nunca del cuerpo de la petición.
+- **Un rol es un permiso sobre operaciones, no un rango.** Cada endpoint exige un rol y un token pasa si lo trae; con ambos roles se puede hacer lo que permita cualquiera. El rol se comprueba **antes** de buscar el recurso (un `organizer` en `GET /reservas/{id}` recibe `403`, no `404`). Ver la [matriz de acceso](docs/05-api-design.md#6-seguridad-en-el-contrato).
 - **Reserva ajena → `404`**, no `403`, y se registra en logs ([ADR-0005](docs/adr/0005-404-en-recursos-ajenos.md)).
 - **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` con la reserva ya en `en_pago` devuelve el mismo `202`. Con otra cantidad, `409` con el id de la existente.
 - **La reserva en curso se busca antes de tomar boletos**; si fuera después, un reintento recibiría "no alcanzan" en lugar de su reserva.
@@ -189,6 +190,7 @@ Convenciones transversales:
 
 - **Errores:** `application/problem+json` (RFC 9457) con un `codigo` estable (`validacion`, `boletos_insuficientes`, `reserva_en_curso`, `evento_pasado`, `reserva_no_pagable`, `evento_no_encontrado`, …). El cliente decide con `codigo`, nunca con `detail`. Una validación devuelve **todos** sus errores a la vez. Nunca se exponen trazas ni nombres de restricciones.
 - **Orden de comprobaciones:** `401` → `429` → `403` → `400` → `422`/`409`.
+- **Seguridad:** el `401` incluye `WWW-Authenticate: Bearer` y, junto con el `403`, usa el formato de error de la API (Spring Security los devuelve vacíos por defecto). En un endpoint público, un token inválido se ignora (Spring lo rechaza por defecto).
 - **Rechazo de campos desconocidos** o controlados por el servidor (`id`, `boletosDisponibles`): `400`. Spring los ignora por defecto, así que hay que configurarlo.
 - **Límite de peticiones:** `429` con `Retry-After`; 60/min por IP en la consulta pública y 30/min por usuario en los autenticados (configurables).
 - **Nombres:** JSON en `camelCase`; valores de `estado` y `codigo` en minúsculas con guion bajo.
@@ -206,9 +208,13 @@ Convenciones transversales:
 | Relación boleto–reserva | FK en el boleto (`boleto.reserva_id`), sin tabla intermedia | Sin historial por boleto | [0007](docs/adr/0007-fk-en-boleto-hacia-reserva.md) |
 | Carreras entre pago y expiración | Actualizaciones condicionales con el plazo en el `WHERE` | Revisar siempre las filas modificadas | [0008](docs/adr/0008-actualizaciones-condicionales-con-plazo.md) |
 | Datos del comprador | Identificado solo por el token, sin tabla propia | Sin integridad referencial hacia el comprador | [0009](docs/adr/0009-comprador-sin-tabla-propia.md) |
-| Cobros y ventas duplicados | Clave de idempotencia generada una vez | Guardarla y enviarla en cada intento | — |
-| Mensajes que no se pueden procesar | Hasta 3 intentos y Dead Letter Queue | Alguien debe revisar esa cola | — |
-| Muchas consultas de disponibilidad | Cache en Redis, TTL de 30 s, invalidación por número de versión en la clave | El conteo puede estar algo atrasado | — |
+| Cobros y ventas duplicados | Clave de idempotencia generada una vez | Guardarla y enviarla en cada intento | [0010](docs/adr/0010-clave-de-idempotencia-del-pago.md) |
+| Mensajes que no se pueden procesar | Hasta 3 intentos y Dead Letter Queue | Alguien debe revisar esa cola | [0012](docs/adr/0012-reintentos-y-dead-letter-queue.md) |
+| Muchas consultas de disponibilidad | Cache en Redis, TTL de 30 s, invalidación por número de versión en la clave | El conteo puede estar algo atrasado | [0011](docs/adr/0011-cache-de-disponibilidad-la-base-decide.md) |
+| Reintento de una reserva cuya respuesta se perdió | Clave natural (comprador, evento): `200` con la reserva existente si la cantidad coincide | No distingue un reintento de una segunda petición igual | [0013](docs/adr/0013-reintento-de-reserva-con-clave-natural.md) |
+| Listado de eventos que crece y cambia con el tiempo | Paginación por cursor y `GET /eventos/{id}` | No se salta a una página ni hay total | [0014](docs/adr/0014-paginacion-por-cursor-y-consulta-de-evento.md) |
+| Errores que el cliente pueda corregir sin leer el servidor | Problem Details (RFC 9457) con `codigo` estable y todos los errores a la vez | Spring no lo hace por defecto: hay que configurarlo | [0015](docs/adr/0015-errores-con-problem-details.md) |
+| Dinero en el JSON | Número decimal con dos decimales, en MXN; el servidor calcula los totales | Un cliente JavaScript que haga aritmética con él puede perder exactitud | [0016](docs/adr/0016-dinero-como-numero-decimal.md) |
 
 La tabla completa de trade-offs, con "lo revisaría si…", está en el [diseño del sistema](docs/03-system-design.md#7-trade-offs). Antes de cambiar una decisión, lee su ADR: dice qué supuesto la sostiene y cuándo se revisaría. Si la cambias, agrega un ADR nuevo en lugar de reescribir el anterior.
 
@@ -278,7 +284,7 @@ Detalles a tener presentes:
 │   ├── 03-system-design.md      # arquitectura, flujos, decisiones, trade-offs
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
-│   ├── adr/                     # decisiones de arquitectura (0001–0009)
+│   ├── adr/                     # decisiones de arquitectura (0001–0016)
 │   └── tasks/<ID>.md            # desglose en subtareas de cada tarea
 └── (código: pom.xml, src/ … llegan con T01)
 ```
@@ -302,12 +308,13 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 3. **Rate limit:** los valores (60/30 por minuto) son una propuesta inicial, no calculada a partir de las cuotas de los servicios.
 4. **IP real** detrás del proxy de Render: falta decidir cómo obtenerla (T27).
 5. **Compras repetidas:** nada impide pagar y volver a reservar; limitación aceptada.
-6. **Diseño de la API incompleto:** faltan los pasos 6 y 7 de [05-api-design.md](docs/05-api-design.md) (seguridad en el contrato y contrato OpenAPI ejecutable).
+6. **Diseño de la API incompleto:** falta el paso 7 de [05-api-design.md](docs/05-api-design.md) (contrato OpenAPI ejecutable y prueba en papel).
 7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2); el [diseño de base de datos](docs/04-database-design.md) sigue marcado "en progreso".
+8. **Usuario con ambos roles:** podría reservar boletos de su propio evento; la demo no crea usuarios con los dos roles (limitación aceptada).
 
 ## Fuera de alcance
 
-Autenticación propia, interfaz de usuario final, pasarelas de pago reales, permisos granulares o panel de administración, butacas numeradas, cancelación de reservas, microservicios o Kubernetes, reembolsos (solo se marca `requiere_reembolso`), reportes, analítica y multi-moneda/idioma.
+Autenticación propia, interfaz de usuario final, pasarelas de pago reales, permisos granulares o panel de administración, butacas numeradas, que un organizador reserve o compre boletos, cancelación de reservas, microservicios o Kubernetes, reembolsos (solo se marca `requiere_reembolso`), reportes, analítica y multi-moneda/idioma.
 
 ## Mapa de la documentación
 
@@ -316,4 +323,4 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 - [Diseño del sistema](docs/03-system-design.md) — arquitectura, flujos, decisiones y trade-offs
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
-- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0009
+- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0016
