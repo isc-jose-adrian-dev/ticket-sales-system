@@ -51,7 +51,7 @@ Lectura recomendada, en este orden (unos 45 minutos):
 
 Para retomar el trabajo: abre el backlog, busca la primera tarea en `To do` cuyas dependencias estén cumplidas (ver [Plan de construcción](#plan-de-construcción)), y revisa si existe su desglose en `docs/tasks/<ID>.md` (por ejemplo `T01.md`, que está en la rama `setup/estructura-proyecto`).
 
-**Si dos documentos se contradicen**, los diseños detallados (API, base de datos y ADRs) suelen estar más al día que el spec o el backlog. Corrige el que quedó atrasado en el mismo PR: en el historial, cada cambio de diseño se propaga a spec, backlog y diseños derivados.
+**Si dos documentos se contradicen**, el contrato [`docs/openapi.yaml`](docs/openapi.yaml) manda sobre la API y los ADRs sobre sus decisiones; el resto se corrige para que coincida. Corrige el que quedó atrasado en el mismo PR: cada cambio de diseño se propaga a spec, backlog y diseños derivados.
 
 ## Alcance funcional
 
@@ -84,6 +84,7 @@ Son las que más fácilmente se rompen al implementar. Todas están justificadas
 - **Un rol es un permiso sobre operaciones, no un rango.** Cada endpoint exige un rol y un token pasa si lo trae; con ambos roles se puede hacer lo que permita cualquiera. El rol se comprueba **antes** de buscar el recurso (un `organizer` en `GET /reservas/{id}` recibe `403`, no `404`). Ver la [matriz de acceso](docs/05-api-design.md#6-seguridad-en-el-contrato).
 - **Reserva ajena → `404`**, no `403`, y se registra en logs ([ADR-0005](docs/adr/0005-404-en-recursos-ajenos.md)).
 - **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` con la reserva ya en `en_pago` devuelve el mismo `202`. Con otra cantidad, `409` con el id de la existente.
+- **Antes de insertar se pone al día la reserva vencida del comprador** (`activa` a `expirada`; `en_pago` pasados 5 minutos a `pago_sin_confirmar`), porque el índice único parcial no compara contra la hora y, sin esto, una reserva vencida bloquearía una nueva si la tarea no corrió.
 - **La reserva en curso se busca antes de tomar boletos**; si fuera después, un reintento recibiría "no alcanzan" en lugar de su reserva.
 - **`en_pago` tiene su propio límite de 5 minutos** y la expiración de 10 minutos no lo toca. Un cobro exitoso fuera de plazo nunca se descarta: se marca `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, que **no es final**, para que el comprador no la dé por perdida.
 - **Idempotencia del pago:** la clave se genera **una sola vez**, al aceptar la solicitud, se guarda antes de publicar y se envía al proveedor en cada intento.
@@ -261,9 +262,9 @@ El backlog tiene 28 tareas (T01–T28) en 8 fases. **Los IDs no siguen el orden 
 Detalles a tener presentes:
 
 - **`GET /reservas/{id}` (RF-10) se implementa dentro de T17**, no en T13.
-- Las migraciones de Flyway se crean **una por tarea**, con la numeración prevista en el [diseño de base de datos](docs/04-database-design.md#7-migraciones) (`V1__crear_evento` … `V9__indice_outbox_pendiente`). La versión final se asigna al integrar cada tarea.
+- Las migraciones de Flyway se crean **una por tarea**, con la numeración prevista en el [diseño de base de datos](docs/04-database-design.md#7-migraciones) (`V1__crear_evento` … `V9__indice_pago_vencido`; T28 va antes que T17, así que sus números van en ese orden). La versión final se asigna al integrar cada tarea.
 - T25 (CI) solo depende de T01: conviene adelantarlo para que `main` quede protegida cuanto antes.
-- T24 (documentación) incluye dejar este README con instrucciones reales de ejecución local y en la nube, el enlace a Swagger UI, los usuarios de demostración y el aviso de arranque lento, y agregar al menos 3 ADRs de infraestructura (RabbitMQ vs Kafka, Flyway vs `ddl-auto`, Render + Neon vs AWS).
+- T24 (documentación) depende también de T26, porque los usuarios de demostración, la URL pública y las instrucciones de la nube solo existen tras el despliegue. Incluye dejar este README con instrucciones reales de ejecución local y en la nube, el enlace a Swagger UI, los usuarios de demostración y el aviso de arranque lento, y agregar al menos 3 ADRs de infraestructura (RabbitMQ vs Kafka, Flyway vs `ddl-auto`, Render + Neon vs AWS).
 
 ## Cómo trabajar en el proyecto
 

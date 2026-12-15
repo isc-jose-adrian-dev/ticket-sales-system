@@ -1,6 +1,6 @@
 # Diseño de base de datos - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Estado: en progreso*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: en progreso*
 
 Este documento detalla el esquema de PostgreSQL que implementa el [documento de diseño](03-system-design.md). Se construye por pasos, guiado por los accesos reales a los datos.
 
@@ -10,7 +10,7 @@ Este documento detalla el esquema de PostgreSQL que implementa el [documento de 
 | --- | --- | --- | --- | --- | --- |
 | A1 | Crear un evento y sus boletos | `POST /eventos` | Inserta 1 evento y N boletos | Muy baja | Atómica: no existe un evento a medias |
 | A2 | Listar eventos con su disponibilidad | `GET /eventos` | Lee los eventos que no han pasado (`fecha` posterior a ahora) y cuenta boletos disponibles por evento, de una página a la vez (cursor sobre `fecha` e `id`) | Alta (amortiguada por el cache) | No escribe; puede ir atrasada hasta el TTL |
-| A3 | Reservar boletos | `POST /reservas` | Expira la reserva vencida del comprador, busca su reserva en curso (un reintento la recibe de vuelta), comprueba que el evento exista y no haya pasado, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
+| A3 | Reservar boletos | `POST /reservas` | Pone al día la reserva vencida del comprador (`activa` a `expirada`, o `en_pago` pasados 5 minutos a `pago_sin_confirmar`), busca su reserva en curso (un reintento la recibe de vuelta), comprueba que el evento exista y no haya pasado, bloquea N boletos disponibles y crea la reserva | Media, con picos de competencia | Sin sobreventa, todo o nada y una reserva en curso por comprador y evento |
 | A4 | Contar los boletos que quedan | Respuesta `409` de `POST /reservas` | Cuenta boletos disponibles de un evento | Baja | Informativa: puede cambiar al instante siguiente |
 | A5 | Solicitar el pago | `POST /reservas/{id}/pago` | Lee la reserva; actualiza reserva y boletos e inserta en el outbox | Media | Atómica; solo el dueño y con la reserva vigente |
 | A6 | Publicar mensajes pendientes | Publicador del outbox | Lee los mensajes sin publicar y los marca como publicados | Periódica | No perder mensajes; puede haber duplicados |
@@ -186,8 +186,10 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 | --- | --- | --- |
 | `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si ya está `en_pago` es un reintento (`202`); si expiró o terminó, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
+
+A3 pone al día también el `en_pago` vencido del comprador: `uq_reserva_en_curso` incluye `en_pago` y un índice parcial no compara contra la hora, así que, si la tarea no corrió, esa reserva seguiría bloqueando una nueva aunque ya no cuente como "en curso" ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
-| `en_pago` a `pago_sin_confirmar` (A8) | Pasados los 5 minutos | No hacer nada |
+| `en_pago` a `pago_sin_confirmar` (A3, A8) | Pasados los 5 minutos | No hacer nada |
 | `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
 
 El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
@@ -213,10 +215,10 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V5__unica_reserva_en_curso` | T14 | `uq_reserva_en_curso` |
 | `V6__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
 | `V7__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
-| `V8__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
-| `V9__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
+| `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
+| `V9__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
 
-La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
+T28 va antes que T17 porque T17 depende de ella. La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
 
 ## 8. Prueba en papel
 
