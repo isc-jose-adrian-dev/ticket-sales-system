@@ -23,6 +23,7 @@ Un estado nuevo de la reserva, **`pago_sin_confirmar`**: se solicitó el pago y 
 
 - `expirada` pasa a ser **realmente final**. Los estados finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`.
 - Los boletos se liberan al pasar a `pago_sin_confirmar`, igual que antes con `expirada`, y la reserva **no cuenta como "en curso"**: el comprador puede reservar de nuevo.
+- Para que el comprador pueda reservar de nuevo aunque la tarea de expiración no haya corrido, `POST /reservas` pasa su `en_pago` vencido a `pago_sin_confirmar` antes de insertar ([ADR-0002](0002-indice-unico-parcial-reserva-en-curso.md)): el índice único parcial incluye `en_pago` y no compara contra la hora.
 - En el contrato, `venceEn` vale `null` en este estado: no hay un plazo que contar, se espera al proveedor.
 - El estado **se guarda** en la base de datos, no solo se calcula al leer. Hace falta saber *cuándo se resolvió*; si fuera solo calculado, no habría dónde registrar que el proveedor ya contestó "no hubo cobro" y la reserva quedaría sin confirmar para siempre.
 - Si el proveedor nunca responde (el mensaje terminó en la Dead Letter Queue, [ADR-0012](0012-reintentos-y-dead-letter-queue.md)), la reserva se queda en `pago_sin_confirmar` hasta que se reprocese. Es el estado honesto: no sabemos si se cobró.

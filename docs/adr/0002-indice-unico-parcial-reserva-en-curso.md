@@ -29,3 +29,7 @@ Un índice parcial no puede comparar contra la hora actual, así que una reserva
 ## Actualización (2026-12-12)
 
 El diseño de la API precisó la respuesta: antes de tomar boletos se busca la reserva en curso del comprador. Si la cantidad coincide, es un reintento y se devuelve esa reserva (`200`); si difiere, `409` con el id de la reserva existente. El índice sigue siendo la garantía final: si dos peticiones compiten, la que pierde repite la búsqueda y recibe la reserva ganadora. Ver el [ADR-0013](0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](../05-api-design.md#reintento-de-post-reservas).
+
+## Actualización (2026-12-14)
+
+Con el estado `pago_sin_confirmar` ([ADR-0017](0017-estado-pago-sin-confirmar.md)), un `en_pago` con más de 5 minutos sin respuesta ya no cuenta como reserva en curso, pero el índice sigue incluyéndolo hasta que alguien lo cambie de estado. Por eso, antes de insertar, `POST /reservas` pone al día la reserva vencida del comprador en cualquiera de los dos casos: `activa` pasada su fecha a `expirada`, y `en_pago` pasados 5 minutos a `pago_sin_confirmar` (liberando sus boletos). Sin esto, un comprador con una solicitud de pago sin respuesta recibiría `reserva_en_curso` si la tarea de expiración no hubiera corrido.

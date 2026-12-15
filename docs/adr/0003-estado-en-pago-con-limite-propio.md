@@ -9,7 +9,7 @@ El hold dura 10 minutos. Si el comprador solicita el pago en el minuto 9:59 y el
 
 ## Decisión
 
-- Una solicitud de pago aceptada **antes** de que venza el hold pasa la reserva y sus boletos a `en_pago`. Cuenta el momento en que el servidor acepta la solicitud, con su reloj.
+- Una solicitud de pago aceptada **antes** de que venza el hold pasa la reserva y sus boletos a `en_pago`. Cuenta el momento en que el servidor acepta la solicitud, con el reloj de la base de datos (el único que se usa para los plazos).
 - La expiración de 10 minutos no afecta a `en_pago`, que tiene su propio límite de 5 minutos.
 - Sin respuesta del proveedor en 5 minutos, los boletos se liberan. Un cobro exitoso posterior no concreta la venta y la reserva queda como `requiere_reembolso`.
 - Antes de cobrar, el consumidor comprueba que la reserva siga en `en_pago` y dentro de su plazo.
