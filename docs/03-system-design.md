@@ -1,6 +1,6 @@
 # Diseño del sistema - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Última actualización: 2026-12-12 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
 
 ## 1. Contexto y objetivos
 
@@ -122,7 +122,8 @@ Consulta PostgreSQL por clave primaria, sin cache, y cuenta los boletos disponib
 3. Valida el rol                    -> 403
 4. Valida los datos (1 a 3)         -> 400
 5. En UNA transacción:
-     expira la reserva vencida del comprador, si la hay
+     pone al día la reserva vencida del comprador, si la hay
+       (activa -> expirada; en_pago pasados 5 min -> pago_sin_confirmar)
      si ya tiene una en curso       -> 200 con ella (misma cantidad) o 409 (otra)
      comprueba que el evento exista      -> 422
      y que no haya pasado                -> 409
@@ -138,11 +139,15 @@ Se rechaza primero lo barato, antes de tocar la base de datos.
 ### `POST /reservas/{id}/pago`
 
 ```
-1. Comprueba que la reserva sea del comprador (404) y siga vigente (409)
+1. Comprueba que la reserva exista y sea del comprador -> 404
 2. En UNA transacción:
-     pasa la reserva y sus boletos a en_pago
-     genera y guarda la clave de idempotencia
+     actualización condicional de la reserva: activa y dentro de su plazo
+       -> en_pago, y guarda la clave de idempotencia
+     pasa los boletos de la reserva a en_pago
      registra el mensaje en el outbox
+3. Si la actualización no modificó filas, relee la reserva:
+     ya está en en_pago              -> 202 igual que la primera vez, sin cambiar nada
+     expiró o ya terminó             -> 409
 <- 202 Accepted
 Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 ```
@@ -196,7 +201,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** El comprador solicita el pago en el minuto 9:59 y el mensaje se procesa en el 10:03; la expiración liberaría el boleto con un cobro en curso.
 
-**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con su reloj. Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, un estado no final que se resuelve después. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md) y [ADR-0017](adr/0017-estado-pago-sin-confirmar.md).
+**Decisión.** Estado `en_pago`, que la expiración de 10 minutos no toca, con su propio límite de 5 minutos. Cuenta el momento en que el servidor acepta la solicitud, con el reloj de la base de datos (el único que se usa para los plazos). Un éxito posterior a los 5 minutos no concreta la venta y queda como `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, un estado no final que se resuelve después. Ver [ADR-0003](adr/0003-estado-en-pago-con-limite-propio.md) y [ADR-0017](adr/0017-estado-pago-sin-confirmar.md).
 
 **Costo.** Un boleto puede quedar apartado hasta unos 15 minutos.
 

@@ -43,11 +43,13 @@ Reglas de toda transacción que cambia estados:
 - Se gana: el resultado es correcto sin importar el orden, y los bloqueos son de una sola fila y de corta duración.
 - Se gana: queda cerrada la pregunta de en qué estado termina un `en_pago` sin respuesta: `expirada`.
 - Costo: hay que programar y probar qué hacer cuando modifica 0 filas. Una venta cuyo éxito llega tarde exige un reembolso.
+- Costo: `now()` devuelve el inicio de la transacción, no el instante actual; las transacciones deben ser cortas para que el plazo sea fiel.
+- Se revisaría si una transición necesitara leer y decidir con datos de varias tablas, donde un bloqueo explícito sería más claro.
 
 ## Actualización (2026-12-14)
 
 En la transición `activa` a `en_pago`, que la actualización modifique 0 filas **no distingue** una reserva que ya está en `en_pago` (un reintento, que responde `202`) de una que expiró o terminó (`409`). Tras modificar 0 filas se vuelve a leer la reserva para decidir. Ver el [diseño de la API](../05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
 
 Además, la transición `en_pago` a `expirada` pasa a ser `en_pago` a `pago_sin_confirmar`, y `pago_sin_confirmar` se resuelve a `requiere_reembolso` (el proveedor confirma el cobro) o a `expirada` (no hubo cobro), también con actualizaciones condicionales. El "estado en que termina un `en_pago` sin respuesta" ya no es `expirada`. Ver el [ADR-0017](0017-estado-pago-sin-confirmar.md).
-- Costo: `now()` devuelve el inicio de la transacción, no el instante actual; las transacciones deben ser cortas para que el plazo sea fiel.
-- Se revisaría si una transición necesitara leer y decidir con datos de varias tablas, donde un bloqueo explícito sería más claro.
+
+La transición `en_pago` a `pago_sin_confirmar` la ejecutan la tarea de expiración y también `POST /reservas`, antes de insertar, sobre la reserva vencida del comprador.
