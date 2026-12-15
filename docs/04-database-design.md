@@ -184,7 +184,7 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 
 | Transición | Condición | Si modifica 0 filas |
 | --- | --- | --- |
-| `activa` a `en_pago` (A5) | Dentro de `expira_en` | No se acepta el pago |
+| `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si ya está `en_pago` es un reintento (`202`); si expiró o terminó, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
 | `en_pago` a `expirada` (A8) | Pasados los 5 minutos | No hacer nada |
@@ -240,4 +240,4 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Pendiente para la fase de diseño de la API
 
-- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** `202` con el mismo `Location`, sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta: la actualización condicional modifica 0 filas.
+- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** `202` con el mismo `Location`, sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta, pero que la actualización condicional modifique 0 filas **no basta** para decidir: puede significar que ya estaba en `en_pago` (`202`) o que expiró o terminó (`409`), así que hay que releer la reserva.

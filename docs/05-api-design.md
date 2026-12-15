@@ -44,6 +44,8 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 
 **Frontera.** Si la reserva está `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, la solicitud ya no tiene sentido y responde `409`.
 
+**Implementación.** La transición `activa` a `en_pago` es una actualización condicional ([ADR-0008](adr/0008-actualizaciones-condicionales-con-plazo.md)), y que modifique 0 filas no distingue un reintento (`202`) de una reserva expirada o terminada (`409`): hay que releer la reserva para decidir. Es lo que ocurre con un doble clic, cuando la segunda petición espera el bloqueo de la primera y luego no encuentra nada que modificar.
+
 ## 2. Operaciones
 
 **Criterio.** Para cada operación: ¿es segura (no modifica nada)?, ¿es idempotente (repetirla da el mismo resultado)? y, sobre todo, **¿qué pasa si el cliente la repite sin saber si la primera llegó?** En producción las conexiones se cortan; el cliente reintenta a ciegas.
