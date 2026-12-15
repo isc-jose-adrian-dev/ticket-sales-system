@@ -268,7 +268,7 @@ paths:
       description: |
         **Rol requerido:** `buyer`, y solo el dueño de la reserva.
 
-        El `estado` y `venceEn` se **calculan al leer**: una reserva `activa` vencida se muestra `expirada` aunque la
+        El `estado` y `venceEn` se **calculan al leer**: una reserva `activa` vencida se muestra `expirada`, y una `en_pago` sin respuesta en 5 minutos, `pago_sin_confirmar`, aunque la
         tarea de expiración no haya corrido. La consulta nunca modifica datos.
 
         Una reserva **ajena** responde igual que una inexistente (`404`), para no revelar qué ids existen.
@@ -303,7 +303,7 @@ paths:
         **Rol requerido:** `buyer`, y solo el dueño de la reserva.
 
         Acepta la solicitud y la procesa de forma **asíncrona**: responde `202` y el comprador consulta
-        `GET /reservas/{id}` hasta que el estado sea final (`pagada`, `rechazada` o `requiere_reembolso`).
+        `GET /reservas/{id}` hasta que el estado sea final (`pagada`, `rechazada`, `expirada` o `requiere_reembolso`).
 
         **Es seguro reintentar.** Si la reserva ya está en `en_pago`, responde `202` con el mismo `Location` sin cambiar
         nada. Si ya terminó o expiró, responde `409` (`reserva_no_pagable`).
@@ -324,7 +324,7 @@ paths:
         "404":
           $ref: "#/components/responses/ReservaNoEncontrada"
         "409":
-          description: La reserva ya expiró o ya terminó (`pagada`, `rechazada`, `expirada` o `requiere_reembolso`).
+          description: La reserva ya expiró o ya terminó (`pago_sin_confirmar`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`).
           content:
             application/problem+json:
               schema:
@@ -497,8 +497,22 @@ components:
           format: uuid
         estado:
           type: string
-          enum: [activa, en_pago, pagada, rechazada, expirada, requiere_reembolso]
-          description: Se calcula al leer. Pueden agregarse valores nuevos; el cliente debe tolerarlos.
+          enum: [activa, en_pago, pago_sin_confirmar, pagada, rechazada, expirada, requiere_reembolso]
+          description: |
+            Se calcula al leer. Pueden agregarse valores nuevos; el cliente debe tolerarlos.
+
+            Un estado es **final** si ya no cambiará: consulte hasta llegar a uno.
+
+            - `activa`: boletos apartados; el pago puede solicitarse hasta `venceEn` (10 minutos). No final.
+            - `en_pago`: pago solicitado y en proceso; `venceEn` indica el límite de 5 minutos. No final.
+            - `pago_sin_confirmar`: se solicitó el pago y el proveedor no respondió en 5 minutos. Los boletos ya se
+              liberaron. Si el proveedor confirma un cobro pasa a `requiere_reembolso`; si no hubo cobro, a
+              `expirada`. **No final**: siga consultando.
+            - `pagada`: cobro exitoso dentro del plazo. Final.
+            - `rechazada`: el proveedor rechazó el pago; no se cobró y los boletos se liberaron. Final.
+            - `expirada`: el plazo venció sin que hubiera un cobro. Final.
+            - `requiere_reembolso`: se cobró, pero fuera de plazo y la venta no se concretó; los boletos se
+              liberaron. El reembolso queda fuera del alcance del sistema: solo se registra. Final.
         cantidad:
           type: integer
           minimum: 1
@@ -511,8 +525,8 @@ components:
           type: [string, "null"]
           format: date-time
           description: |
-            Plazo vigente: 10 minutos en `activa` y 5 en `en_pago`. `null` en los estados finales (`pagada`,
-            `rechazada`, `expirada` y `requiere_reembolso`).
+            Plazo vigente: 10 minutos en `activa` y 5 en `en_pago`. `null` cuando no hay plazo que contar: en
+            `pago_sin_confirmar` (se espera la respuesta del proveedor) y en los estados finales.
 
     Problem:
       type: object

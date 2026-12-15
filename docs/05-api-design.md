@@ -1,6 +1,6 @@
 # Diseño de la API - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-12 · Estado: en diseño*
+*Fecha: 2026-12-12 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
 
 Este documento define el **contrato** de la API antes de implementarla (design-first). Parte de la tabla de endpoints del [diseño del sistema](03-system-design.md#4-interfaz-de-la-api), la detalla y cierra sus preguntas abiertas. Los requisitos están en la [especificación](01-spec.md) y el modelo de datos en el [diseño de base de datos](04-database-design.md). El contrato ejecutable, que es la fuente de verdad, está en [`openapi.yaml`](openapi.yaml).
 
@@ -42,7 +42,7 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 
 **Razonamiento.** El cliente no puede saber si su primera petición llegó (una conexión cortada, un doble clic). Con una respuesta idempotente el reintento siempre es seguro y no exige lógica especial. Un `409` obligaría al cliente a interpretar como "todo va bien" lo que parece un error.
 
-**Frontera.** Si la reserva está `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, la solicitud ya no tiene sentido y responde `409`.
+**Frontera.** Si la reserva está `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, la solicitud ya no tiene sentido y responde `409`.
 
 **Implementación.** La transición `activa` a `en_pago` es una actualización condicional ([ADR-0008](adr/0008-actualizaciones-condicionales-con-plazo.md)), y que modifique 0 filas no distingue un reintento (`202`) de una reserva expirada o terminada (`409`): hay que releer la reserva para decidir. Es lo que ocurre con un doble clic, cuando la segunda petición espera el bloqueo de la primera y luego no encuentra nada que modificar.
 
@@ -102,7 +102,7 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 | --- | --- | --- |
 | `id` | UUID | Identificador de la reserva |
 | `eventoId` | UUID | Evento al que pertenece |
-| `estado` | texto | `activa`, `en_pago`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, calculado al leer |
+| `estado` | texto | `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, calculado al leer; ver los estados más abajo |
 | `cantidad` | entero | Boletos reservados (de 1 a 3) |
 | `importe` | decimal | Total de la reserva en MXN, calculado por el servidor (cantidad × precio); ver [5.1](#51-dinero) |
 | `venceEn` | fecha y hora | Plazo vigente; `null` en los estados finales |
@@ -118,9 +118,34 @@ Es la respuesta de `POST /reservas` (`201` y `200`) y de `GET /reservas/{id}`.
 }
 ```
 
-**`venceEn` es el plazo vigente.** En `activa` son los 10 minutos del hold; en `en_pago`, los 5 minutos del pago. En ambos estados el cliente se hace la misma pregunta ("¿cuánto tiempo tengo?"), así que un solo campo le da un solo contador. Se calcula al leer, igual que `estado`, sin modificar datos. En `pagada`, `rechazada`, `expirada` y `requiere_reembolso` no hay plazo que contar y vale `null`.
+**`venceEn` es el plazo vigente.** En `activa` son los 10 minutos del hold; en `en_pago`, los 5 minutos del pago. En ambos estados el cliente se hace la misma pregunta ("¿cuánto tiempo tengo?"), así que un solo campo le da un solo contador. Se calcula al leer, igual que `estado`, sin modificar datos. En `pago_sin_confirmar` tampoco hay plazo, porque se espera la respuesta del proveedor, ni en los estados finales (`pagada`, `rechazada`, `expirada` y `requiere_reembolso`): vale `null`.
 
 **Se nombró `venceEn` y no `expira_en`** para que el cliente no asuma que siempre son los 10 minutos del hold: el nombre expresa el plazo vigente y no una columna.
+
+**Estados.** Un estado es **final** si ya no cambiará; el cliente consulta hasta llegar a uno. La finalidad está en el dato, no en la documentación ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
+
+| Estado | Significado | ¿Final? | `venceEn` |
+| --- | --- | --- | --- |
+| `activa` | Boletos apartados; el comprador puede solicitar el pago hasta `venceEn` | No | 10 minutos |
+| `en_pago` | Pago solicitado y en proceso | No | 5 minutos |
+| `pago_sin_confirmar` | Se solicitó el pago y el proveedor no respondió en 5 minutos. Los boletos ya se liberaron. Si el proveedor confirma un cobro pasa a `requiere_reembolso`; si no hubo cobro, a `expirada` | No | `null` |
+| `pagada` | Cobro exitoso dentro del plazo; los boletos son del comprador | Sí | `null` |
+| `rechazada` | El proveedor rechazó el pago; no se cobró y los boletos se liberaron | Sí | `null` |
+| `expirada` | El plazo venció sin que hubiera un cobro | Sí | `null` |
+| `requiere_reembolso` | Se cobró, pero fuera de plazo y la venta no se concretó; los boletos se liberaron. El reembolso queda fuera del alcance del sistema: solo se registra | Sí | `null` |
+
+```mermaid
+stateDiagram-v2
+    [*] --> activa
+    activa --> en_pago: solicita el pago a tiempo
+    activa --> expirada: 10 min sin solicitar el pago
+    en_pago --> pagada: cobro exitoso
+    en_pago --> rechazada: pago rechazado
+    en_pago --> requiere_reembolso: éxito fuera de plazo
+    en_pago --> pago_sin_confirmar: 5 min sin respuesta
+    pago_sin_confirmar --> requiere_reembolso: el proveedor confirma el cobro
+    pago_sin_confirmar --> expirada: no hubo cobro
+```
 
 **Campos que no se exponen:**
 
@@ -317,7 +342,7 @@ Todo error usa el formato **Problem Details** ([RFC 9457](https://www.rfc-editor
 | `409` | `boletos_insuficientes` | No alcanzan los boletos pedidos | `disponibles` |
 | `409` | `reserva_en_curso` | Ya hay una reserva en curso para el evento con otra cantidad | `reservaId` |
 | `409` | `evento_pasado` | El evento ya pasó | — |
-| `409` | `reserva_no_pagable` | La reserva ya expiró o terminó (`pagada`, `rechazada`, `expirada`, `requiere_reembolso`) | — |
+| `409` | `reserva_no_pagable` | La reserva ya expiró o terminó (`pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`) | — |
 | `422` | `evento_no_encontrado` | El `eventoId` del cuerpo de `POST /reservas` no corresponde a ningún evento | — |
 | `429` | `limite_excedido` | Se superó el límite de peticiones | Cabecera `Retry-After` |
 | `500` | `error_interno` | Fallo no previsto | — |
@@ -446,8 +471,28 @@ T22 deja de ser "documentar lo ya construido": Swagger UI **sirve** el contrato 
 - La versión de springdoc debe generar OpenAPI 3.1 para que la comparación sea directa; se verifica en T22.
 - `bearerAuth` obliga a pegar el token en Swagger UI. Un flujo OAuth2 con Keycloak es más cómodo para la demo, pero exige configurar el cliente y los orígenes permitidos en Keycloak (T06 y T26).
 
+### 7.5 Prueba en papel
+
+Se recorrió un caso incómodo contra `openapi.yaml`: la aplicación recibe un doble clic al pagar y el proveedor responde tarde.
+
+| Hora | Petición | Respuesta | `estado` después | `venceEn` |
+| --- | --- | --- | --- | --- |
+| 10:00:00 | `POST /reservas` | `201` | `activa` | 10:10:00 |
+| 10:09:50 (1.ª) | `POST /reservas/{id}/pago` | `202` | `en_pago` | 10:14:50 |
+| 10:09:50 (2.ª) | `POST /reservas/{id}/pago` | `202` | `en_pago` | 10:14:50 |
+| 10:12:00 | `GET /reservas/{id}` | `200` | `en_pago` | 10:14:50 |
+| 10:14:50 a 10:15:30 | `GET /reservas/{id}` | `200` | `pago_sin_confirmar` | `null` |
+| 10:16:00 | `GET /reservas/{id}` | `200` | `requiere_reembolso` | `null` |
+
+En la segunda petición de las 10:09:50, la actualización espera el bloqueo de la primera y luego no modifica filas; se relee la reserva y se responde `202`.
+
+**Hallazgos.**
+
+1. **Modificar 0 filas no distingue un reintento de una reserva expirada.** El diseño de base de datos y el ADR-0008 decían que 0 filas significaba rechazar el pago, lo que contradecía el `202` idempotente. Se corrigieron (ver [Solicitar el pago dos veces](#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)).
+2. **`expirada` no siempre era final.** Entre las 10:14:50 y las 10:15:30 la reserva se mostraba `expirada` y luego pasaba a `requiere_reembolso`; un cliente que consulta hasta un estado final se detenía ahí y nunca se enteraba del cobro. Se resolvió con un estado visible y guardado, `pago_sin_confirmar` ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
+3. **El contrato no explicaba los estados.** No decía qué significa `requiere_reembolso`, cuáles son finales ni qué transiciones existen. Se agregó la tabla de estados y su diagrama en la sección 3.1, y las descripciones en `openapi.yaml`.
+
 ## Decisiones pendientes
 
-- Prueba en papel del contrato (paso 7, parte B).
-- Validar `openapi.yaml` con un linter de OpenAPI (por ejemplo, Redocly o Swagger Editor) antes de implementar contra él.
+- Declarar `info.license` en `openapi.yaml` si el repositorio adopta una licencia (es la única advertencia del linter).
 - Cómo inicia sesión Swagger UI: token pegado a mano (`bearerAuth`, como está hoy) o flujo OAuth2 con Keycloak (T22).
