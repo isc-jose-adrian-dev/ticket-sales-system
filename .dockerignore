@@ -2,10 +2,10 @@
 .github/
 docs/
 /target/
-HELP.md
 README.md
 .env
 .env.*
+**/.env.*
 **/*.env
 **/*.pem
 **/*.key
@@ -20,3 +20,4 @@ README.md
 .claude/
 CLAUDE.local.md
 .gitignore
+**/application-secrets.*
