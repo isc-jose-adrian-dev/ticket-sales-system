@@ -1,6 +1,6 @@
 # Diseño de la API - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-12 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-12 · Última actualización: 2026-12-22 · Estado: diseñado, sin implementar*
 
 Este documento define el **contrato** de la API antes de implementarla (design-first). Parte de la tabla de endpoints del [diseño del sistema](03-system-design.md#4-interfaz-de-la-api), la detalla y cierra sus preguntas abiertas. Los requisitos están en la [especificación](01-spec.md) y el modelo de datos en el [diseño de base de datos](04-database-design.md). El contrato ejecutable, que es la fuente de verdad, está en [`openapi.yaml`](openapi.yaml).
 
