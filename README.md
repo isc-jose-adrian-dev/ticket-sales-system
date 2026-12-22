@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación por empezar.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 17 ADRs están escritos. En `main` todavía no hay código de la aplicación; el esqueleto de Spring Boot (T01) está en la rama `setup/estructura-proyecto`, pendiente de integrar. Las 28 tareas del [backlog](docs/02-backlog-tasks.md) están en `To do`. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación iniciada.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 18 ADRs están escritos. El código es por ahora la estructura base (T01): esqueleto de Spring Boot, módulos vacíos y `Dockerfile`. Las demás tareas del [backlog](docs/02-backlog-tasks.md) están pendientes. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -49,7 +49,7 @@ Lectura recomendada, en este orden (unos 45 minutos):
 | 6 | [Backlog](docs/02-backlog-tasks.md) | Qué construir, en qué orden y cómo se valida cada tarea |
 | 7 | [ADRs](docs/adr/) | Las decisiones más difíciles de revertir, una por archivo |
 
-Para retomar el trabajo: abre el backlog, busca la primera tarea en `To do` cuyas dependencias estén cumplidas (ver [Plan de construcción](#plan-de-construcción)), y revisa si existe su desglose en `docs/tasks/<ID>.md` (por ejemplo `T01.md`, que está en la rama `setup/estructura-proyecto`).
+Para retomar el trabajo: abre el backlog, busca la primera tarea en `To do` cuyas dependencias estén cumplidas (ver [Plan de construcción](#plan-de-construcción)), y revisa si existe su desglose en `docs/tasks/<ID>.md` (por ejemplo [`T01.md`](docs/tasks/T01.md)).
 
 **Si dos documentos se contradicen**, el contrato [`docs/openapi.yaml`](docs/openapi.yaml) manda sobre la API y los ADRs sobre sus decisiones; el resto se corrige para que coincida. Corrige el que quedó atrasado en el mismo PR: cada cambio de diseño se propaga a spec, backlog y diseños derivados.
 
@@ -111,7 +111,7 @@ flowchart TD
     Exp["Tarea de expiración"] --> PG
 ```
 
-Es un **monolito modular**: el publicador del outbox, el consumidor de pagos y la tarea de expiración forman parte de la misma aplicación y se muestran aparte porque se ejecutan por su cuenta.
+Es un **monolito modular**: el publicador del outbox, el consumidor de pagos y la tarea de expiración forman parte de la misma aplicación y se muestran aparte porque se ejecutan por su cuenta. Los módulos del código y el sentido de sus dependencias están en el [ADR-0018](docs/adr/0018-modulos-del-monolito-y-sentido-de-dependencias.md).
 
 | Componente | Responsabilidad |
 | --- | --- |
@@ -217,6 +217,7 @@ Convenciones transversales:
 | Errores que el cliente pueda corregir sin leer el servidor | Problem Details (RFC 9457) con `codigo` estable y todos los errores a la vez | Spring no lo hace por defecto: hay que configurarlo | [0015](docs/adr/0015-errores-con-problem-details.md) |
 | Dinero en el JSON | Número decimal con dos decimales, en MXN; el servidor calcula los totales | Un cliente JavaScript que haga aritmética con él puede perder exactitud | [0016](docs/adr/0016-dinero-como-numero-decimal.md) |
 | Pago que no responde a tiempo | Estado `pago_sin_confirmar`, no final, que se resuelve a `requiere_reembolso` o `expirada` | Un estado más y su transición | [0017](docs/adr/0017-estado-pago-sin-confirmar.md) |
+| Fronteras dentro de una sola aplicación | Módulos por funcionalidad con dependencias en un solo sentido | El compilador no vigila las fronteras | [0018](docs/adr/0018-modulos-del-monolito-y-sentido-de-dependencias.md) |
 
 La tabla completa de trade-offs, con "lo revisaría si…", está en el [diseño del sistema](docs/03-system-design.md#7-trade-offs). Antes de cambiar una decisión, lee su ADR: dice qué supuesto la sostiene y cuándo se revisaría. Si la cambias, agrega un ADR nuevo en lugar de reescribir el anterior.
 
@@ -242,7 +243,7 @@ La tabla completa de trade-offs, con "lo revisaría si…", está en el [diseño
 | RabbitMQ (mensajería) | Docker Compose | CloudAMQP |
 | Autenticación y roles (Keycloak) | Docker | Cloud-IAM (plan Freemium) |
 
-Además: Docker, OpenAPI/Swagger, GitHub Actions y TDD en la lógica core. El esqueleto de la rama `setup/estructura-proyecto` usa Maven (con wrapper), Spring Boot 4.2.0 y Java 25.
+Además: Docker, OpenAPI/Swagger, GitHub Actions y TDD en la lógica core. El proyecto usa Maven (con wrapper), Spring Boot 4.2.0 y Java 25.
 
 ## Plan de construcción
 
@@ -288,14 +289,28 @@ Detalles a tener presentes:
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
 │   ├── openapi.yaml             # contrato ejecutable de la API (OpenAPI 3.1)
-│   ├── adr/                     # decisiones de arquitectura (0001–0017)
+│   ├── adr/                     # decisiones de arquitectura (0001–0018)
 │   └── tasks/<ID>.md            # desglose en subtareas de cada tarea
-└── (código: pom.xml, src/ … llegan con T01)
+├── src/                         # código de la aplicación
+├── Dockerfile                   # imagen multi-stage
+├── pom.xml
+└── mvnw, mvnw.cmd               # wrapper de Maven
 ```
 
 ## Cómo ejecutar
 
-Pendiente: aún no hay nada que ejecutar en `main`. Estas instrucciones se escribirán en T24, cuando existan `docker-compose.yml` (T02), el perfil `local` y el despliegue (T26). Hasta entonces, el esqueleto de T01 puede verse en la rama `setup/estructura-proyecto` (requiere JDK 25; el wrapper de Maven viene incluido).
+Por ahora la aplicación arranca sin servicios externos y no tiene endpoints: cualquier ruta responde `404`. Escucha en el puerto 8080.
+
+```bash
+# Con JDK 25 (en Windows, .\mvnw.cmd)
+./mvnw spring-boot:run
+
+# O con Docker, sin JDK en la máquina
+docker build -t ticket-sales .
+docker run --rm -p 8080:8080 ticket-sales
+```
+
+Las instrucciones completas (local y nube) se escribirán en T24, cuando existan `docker-compose.yml` (T02), el perfil `local` y el despliegue (T26).
 
 Lo que se prevé:
 
@@ -313,7 +328,7 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 4. **IP real** detrás del proxy de Render: falta decidir cómo obtenerla (T27).
 5. **Compras repetidas:** nada impide pagar y volver a reservar; limitación aceptada.
 6. **Contrato aún sin código:** [`docs/openapi.yaml`](docs/openapi.yaml) pasó el linter de Redocly (queda una advertencia por no declarar `info.license`) y la prueba en papel, pero nada lo cumple todavía; el desvío se vigila en T22.
-7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2); el [diseño de base de datos](docs/04-database-design.md) sigue marcado "en progreso".
+7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2).
 8. **Usuario con ambos roles:** podría reservar boletos de su propio evento; la demo no crea usuarios con los dos roles (limitación aceptada).
 
 ## Fuera de alcance
@@ -328,4 +343,4 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
 - [Contrato OpenAPI](docs/openapi.yaml) — contrato ejecutable, fuente de verdad de la API
-- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0017
+- [Decisiones de arquitectura (ADRs)](docs/adr/) — 0001 a 0018

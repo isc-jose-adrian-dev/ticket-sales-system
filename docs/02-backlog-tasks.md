@@ -6,7 +6,7 @@ Cada tarea es una unidad atómica a implementar en su propia rama (una tarea = u
 
 | ID | Fase | Descripción | Tipo | Dependencias | Rama sugerida | Tipo de validación | Criterios de aceptación | Pistas TDD | Estado |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| T01 | Fase 0 - Setup | Crear repositorio en GitHub y estructura base del proyecto (Spring Boot, Maven/Gradle, Docker) | Infraestructura | — | `setup/estructura-proyecto` | Manual | El proyecto compila y levanta con el comando de arranque sin errores; existe un Dockerfile funcional | — | To do |
+| T01 | Fase 0 - Setup | Crear repositorio en GitHub y estructura base del proyecto (Spring Boot, Maven/Gradle, Docker) | Infraestructura | — | `setup/estructura-proyecto` | Manual | El proyecto compila y levanta con el comando de arranque sin errores; existe un Dockerfile funcional | — | Done |
 | T02 | Fase 0 - Setup | Crear `docker-compose.yml` para desarrollo local (Postgres, Redis, RabbitMQ) | Infraestructura | T01 | `setup/docker-compose-local` | Manual | `docker-compose up` levanta Postgres, Redis y RabbitMQ localmente; la app se conecta a estos servicios usando un perfil `local` (`application-local.yml`) sin depender de las cuentas cloud | — | To do |
 | T03 | Fase 0 - Setup | Crear cuenta y base de datos en Neon (PostgreSQL) | Infraestructura | — | `setup/neon` | Manual | Se puede conectar con un cliente SQL a la URL de Neon y ver 0 tablas | — | To do |
 | T04 | Fase 0 - Setup | Crear instancia de Redis en Upstash | Infraestructura | — | `setup/upstash` | Manual | Un PING desde redis-cli (o el cliente REST) responde PONG | — | To do |

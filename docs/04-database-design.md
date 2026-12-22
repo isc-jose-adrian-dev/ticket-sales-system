@@ -1,6 +1,6 @@
 # Diseño de base de datos - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: en progreso*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
 
 Este documento detalla el esquema de PostgreSQL que implementa el [documento de diseño](03-system-design.md). Se construye por pasos, guiado por los accesos reales a los datos.
 

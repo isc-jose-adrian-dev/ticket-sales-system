@@ -1,0 +1,25 @@
+# Normaliza los archivos de texto a LF dentro del repositorio
+* text=auto
+
+# Scripts que se ejecutan en Linux (contenedores y CI): siempre LF
+*.sh        text eol=lf
+mvnw        text eol=lf
+gradlew     text eol=lf
+
+# Archivos que consumen los contenedores
+Dockerfile  text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+
+# Scripts de Windows: siempre CRLF
+*.cmd       text eol=crlf
+*.bat       text eol=crlf
+*.ps1       text eol=crlf
+
+# Binarios: sin conversión
+*.jar       binary
+*.p12       binary
+*.jks       binary
+*.png       binary
+*.jpg       binary
+*.pdf       binary
