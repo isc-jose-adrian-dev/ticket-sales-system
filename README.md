@@ -328,7 +328,7 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 4. **IP real** detrás del proxy de Render: falta decidir cómo obtenerla (T27).
 5. **Compras repetidas:** nada impide pagar y volver a reservar; limitación aceptada.
 6. **Contrato aún sin código:** [`docs/openapi.yaml`](docs/openapi.yaml) pasó el linter de Redocly (queda una advertencia por no declarar `info.license`) y la prueba en papel, pero nada lo cumple todavía; el desvío se vigila en T22.
-7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2); el [diseño de base de datos](docs/04-database-design.md) sigue marcado "en progreso".
+7. **Índices por verificar** con `EXPLAIN ANALYZE` cuando haya datos (consulta del listado, A2).
 8. **Usuario con ambos roles:** podría reservar boletos de su propio evento; la demo no crea usuarios con los dos roles (limitación aceptada).
 
 ## Fuera de alcance
