@@ -48,8 +48,10 @@ Reglas de toda transacción que cambia estados:
 
 ## Actualización (2026-12-14)
 
-En la transición `activa` a `en_pago`, que la actualización modifique 0 filas **no distingue** una reserva que ya está en `en_pago` (un reintento, que responde `202`) de una que expiró o terminó (`409`). Tras modificar 0 filas se vuelve a leer la reserva para decidir. Ver el [diseño de la API](../05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
+En la transición `activa` a `en_pago`, que la actualización modifique 0 filas **no distingue** una reserva que ya está en `en_pago` dentro de sus 5 minutos (un reintento, que responde `202`) de una que expiró, terminó o venció ese plazo (`409`). Tras modificar 0 filas se vuelve a leer la reserva para decidir. Ver el [diseño de la API](../05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
 
 Además, la transición `en_pago` a `expirada` pasa a ser `en_pago` a `pago_sin_confirmar`, y `pago_sin_confirmar` se resuelve a `requiere_reembolso` (el proveedor confirma el cobro) o a `expirada` (no hubo cobro), también con actualizaciones condicionales. El "estado en que termina un `en_pago` sin respuesta" ya no es `expirada`. Ver el [ADR-0017](0017-estado-pago-sin-confirmar.md).
+
+El cobro tardío se marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, nunca desde `expirada`, que ya es final.
 
 La transición `en_pago` a `pago_sin_confirmar` la ejecutan la tarea de expiración y también `POST /reservas`, antes de insertar, sobre la reserva vencida del comprador.

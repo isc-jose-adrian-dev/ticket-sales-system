@@ -1,6 +1,6 @@
 # Diseño de base de datos - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-22 · Estado: diseñado, sin implementar*
 
 Este documento detalla el esquema de PostgreSQL que implementa el [documento de diseño](03-system-design.md). Se construye por pasos, guiado por los accesos reales a los datos.
 
@@ -184,13 +184,13 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 
 | Transición | Condición | Si modifica 0 filas |
 | --- | --- | --- |
-| `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si ya está `en_pago` es un reintento (`202`); si expiró o terminó, no se acepta el pago (`409`) |
+| `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si está `en_pago` dentro de sus 5 minutos es un reintento (`202`); si expiró, terminó o venció ese plazo, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
-
-A3 pone al día también el `en_pago` vencido del comprador: `uq_reserva_en_curso` incluye `en_pago` y un índice parcial no compara contra la hora, así que, si la tarea no corrió, esa reserva seguiría bloqueando una nueva aunque ya no cuente como "en curso" ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
 | `en_pago` a `pago_sin_confirmar` (A3, A8) | Pasados los 5 minutos | No hacer nada |
 | `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
+
+A3 pone al día también el `en_pago` vencido del comprador: `uq_reserva_en_curso` incluye `en_pago` y un índice parcial no compara contra la hora, así que, si la tarea no corrió, esa reserva seguiría bloqueando una nueva aunque ya no cuente como "en curso" ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
 
 El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
 
@@ -243,4 +243,4 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Pendiente para la fase de diseño de la API
 
-- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** `202` con el mismo `Location`, sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta, pero que la actualización condicional modifique 0 filas **no basta** para decidir: puede significar que ya estaba en `en_pago` (`202`) o que expiró o terminó (`409`), así que hay que releer la reserva.
+- ~~Qué responde `POST /reservas/{id}/pago` si la reserva ya está en `en_pago`~~ **(resuelto):** ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño). El esquema lo soporta, pero que la actualización condicional modifique 0 filas **no basta** para decidir, así que hay que releer la reserva.

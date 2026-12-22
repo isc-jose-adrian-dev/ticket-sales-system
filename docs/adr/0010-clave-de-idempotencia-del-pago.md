@@ -33,3 +33,7 @@ Se genera una **clave de idempotencia (UUID) una sola vez**, al aceptar la solic
 - Costo: una columna única más, y generar y guardar la clave antes de publicar.
 - Dependencia: el proveedor debe respetar la clave. El proveedor simulado tiene que implementarlo; las pasarelas de pago reales suelen ofrecerlo.
 - Se revisaría si el proveedor no ofreciera idempotencia: habría que consultar su estado antes de cobrar.
+
+## Actualización (2026-12-22)
+
+La respuesta a una segunda solicitud de pago depende además del plazo de `en_pago`; la regla vigente está en el [diseño de la API](../05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño) ([ADR-0017](0017-estado-pago-sin-confirmar.md)).

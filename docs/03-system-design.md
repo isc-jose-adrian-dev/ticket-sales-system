@@ -1,6 +1,6 @@
 # Diseño del sistema - Sistema de Reservas y Venta de Boletos
 
-*Fecha: 2026-12-09 · Última actualización: 2026-12-14 · Estado: diseñado, sin implementar*
+*Fecha: 2026-12-09 · Última actualización: 2026-12-22 · Estado: diseñado, sin implementar*
 
 ## 1. Contexto y objetivos
 
@@ -82,7 +82,7 @@ Decisiones sobre el modelo:
 | `GET /eventos/{id}` | Público | 200, también si el evento ya pasó; 404 |
 | `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; 422 si el evento no existe; 409 si ya pasó |
 | `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 (también si ya estaba en `en_pago`); 404; 409 si la reserva expiró o ya terminó |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 ([reintento del pago](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)); 404; 409 si la reserva expiró o ya terminó |
 
 Reglas:
 
@@ -97,7 +97,7 @@ Reglas:
 - **Paginación por cursor.** `GET /eventos` entrega una página a la vez, ordenada por `fecha`. El cursor es opaco y estable aunque el conjunto cambie con el tiempo (los eventos salen al llegar su hora). Ver el [diseño de la API](05-api-design.md#35-paginación-del-listado) y el [ADR-0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md).
 - **Errores.** Todos usan el formato `application/problem+json` con un `codigo` estable, y una validación devuelve todos sus errores a la vez. El catálogo está en el [diseño de la API](05-api-design.md#4-errores) y la decisión en el [ADR-0015](adr/0015-errores-con-problem-details.md).
 - **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero) y el [ADR-0016](adr/0016-dinero-como-numero-decimal.md).
-- **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` con la reserva en `en_pago` devuelve el mismo `202`. Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md) y la decisión en el [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md).
+- **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` también es seguro ([cuándo y qué responde](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)). Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md) y la decisión en el [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md).
 - **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
 
 ## 5. Flujos principales
@@ -146,8 +146,8 @@ Se rechaza primero lo barato, antes de tocar la base de datos.
      pasa los boletos de la reserva a en_pago
      registra el mensaje en el outbox
 3. Si la actualización no modificó filas, relee la reserva:
-     ya está en en_pago              -> 202 igual que la primera vez, sin cambiar nada
-     expiró o ya terminó             -> 409
+     en_pago dentro de 5 minutos             -> 202 igual que la primera vez, sin cambiar nada
+     expiró, terminó o venció los 5 minutos  -> 409
 <- 202 Accepted
 Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 ```
@@ -266,7 +266,7 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 ## 8. Riesgos y preguntas abiertas
 
 1. **Términos de Cloud-IAM:** ¿piden tarjeta o eliminan instancias inactivas? Verificar antes de registrarse.
-2. ~~**Pago solicitado dos veces**~~ **(resuelto):** si la reserva ya está en `en_pago`, `POST /reservas/{id}/pago` responde `202` con el mismo `Location` sin cambiar nada. Ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
+2. ~~**Pago solicitado dos veces**~~ **(resuelto):** ver el [diseño de la API](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño).
 3. **Aplicación suspendida:** el publicador y el consumidor tampoco corren mientras Render duerme. Conviene probar ese caso.
 4. **Límites del rate limit:** son propuesta inicial, no calculados a partir de las cuotas de los servicios.
 5. **IP real:** detrás del proxy de Render, hay que decidir cómo obtenerla.

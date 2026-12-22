@@ -83,7 +83,7 @@ Son las que más fácilmente se rompen al implementar. Todas están justificadas
 - **La identidad sale del token** (`sub`), nunca del cuerpo de la petición.
 - **Un rol es un permiso sobre operaciones, no un rango.** Cada endpoint exige un rol y un token pasa si lo trae; con ambos roles se puede hacer lo que permita cualquiera. El rol se comprueba **antes** de buscar el recurso (un `organizer` en `GET /reservas/{id}` recibe `403`, no `404`). Ver la [matriz de acceso](docs/05-api-design.md#6-seguridad-en-el-contrato).
 - **Reserva ajena → `404`**, no `403`, y se registra en logs ([ADR-0005](docs/adr/0005-404-en-recursos-ajenos.md)).
-- **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` con la reserva ya en `en_pago` devuelve el mismo `202`. Con otra cantidad, `409` con el id de la existente.
+- **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` también es seguro ([cuándo y qué responde](docs/05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)). Repetir `POST /reservas` con otra cantidad responde `409` con el id de la existente.
 - **Antes de insertar se pone al día la reserva vencida del comprador** (`activa` a `expirada`; `en_pago` pasados 5 minutos a `pago_sin_confirmar`), porque el índice único parcial no compara contra la hora y, sin esto, una reserva vencida bloquearía una nueva si la tarea no corrió.
 - **La reserva en curso se busca antes de tomar boletos**; si fuera después, un reintento recibiría "no alcanzan" en lugar de su reserva.
 - **`en_pago` tiene su propio límite de 5 minutos** y la expiración de 10 minutos no lo toca. Un cobro exitoso fuera de plazo nunca se descarta: se marca `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, que **no es final**, para que el comprador no la dé por perdida.
@@ -185,7 +185,7 @@ Todas las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. 
 | `GET /eventos/{id}` | Público | `200`, también si el evento ya pasó; `404` |
 | `POST /reservas` | `buyer` | `201`; `200` si es reintento con la misma cantidad; `400` cantidad fuera de 1–3; `409` no alcanzan, otra cantidad en curso o evento pasado; `422` evento inexistente |
 | `GET /reservas/{id}` | `buyer`, solo dueño | `200` con `id`, `eventoId`, `estado`, `cantidad`, `importe`, `venceEn`; `404` |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | `202` (también si ya estaba en `en_pago`); `404`; `409` si expiró o ya terminó |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | `202` (también en un reintento dentro del plazo de `en_pago`); `404`; `409` si expiró, ya terminó o venció ese plazo |
 
 Convenciones transversales:
 
