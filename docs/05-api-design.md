@@ -38,13 +38,13 @@ Proceso seguido:
 
 *La clave de idempotencia del pago está en el [ADR-0010](adr/0010-clave-de-idempotencia-del-pago.md).*
 
-Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago`**, responde `202 Accepted` con el mismo `Location`, sin crear ni cambiar nada. La operación es idempotente.
+Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago` y dentro de sus 5 minutos**, responde `202 Accepted` con el mismo `Location`, sin crear ni cambiar nada. La operación es idempotente. Con los 5 minutos vencidos se trata como `pago_sin_confirmar` (`409`), aunque la tarea de expiración no haya corrido.
 
 **Razonamiento.** El cliente no puede saber si su primera petición llegó (una conexión cortada, un doble clic). Con una respuesta idempotente el reintento siempre es seguro y no exige lógica especial. Un `409` obligaría al cliente a interpretar como "todo va bien" lo que parece un error.
 
 **Frontera.** Si la reserva está `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada` o `requiere_reembolso`, la solicitud ya no tiene sentido y responde `409`.
 
-**Implementación.** La transición `activa` a `en_pago` es una actualización condicional ([ADR-0008](adr/0008-actualizaciones-condicionales-con-plazo.md)), y que modifique 0 filas no distingue un reintento (`202`) de una reserva expirada o terminada (`409`): hay que releer la reserva para decidir. Es lo que ocurre con un doble clic, cuando la segunda petición espera el bloqueo de la primera y luego no encuentra nada que modificar.
+**Implementación.** La transición `activa` a `en_pago` es una actualización condicional ([ADR-0008](adr/0008-actualizaciones-condicionales-con-plazo.md)), y que modifique 0 filas no distingue un reintento (`202`) de una reserva expirada o terminada (`409`): hay que releer la reserva para decidir, con el estado calculado según el plazo y no solo con el guardado. Es lo que ocurre con un doble clic, cuando la segunda petición espera el bloqueo de la primera y luego no encuentra nada que modificar.
 
 ## 2. Operaciones
 
@@ -57,7 +57,7 @@ Si `POST /reservas/{id}/pago` se recibe cuando la reserva **ya está en `en_pago
 | Consultar un evento | `GET /eventos/{id}` | Sí | Sí | `200` |
 | Reservar | `POST /reservas` | No | Sí, por clave natural | `201` la primera vez, `200` en un reintento, con `Location` |
 | Consultar reserva | `GET /reservas/{id}` | Sí | Sí | `200` |
-| Solicitar pago | `POST /reservas/{id}/pago` | No | Sí, si ya está en `en_pago` | `202` con `Location` hacia la reserva |
+| Solicitar pago | `POST /reservas/{id}/pago` | No | Sí, si está en `en_pago` y dentro de su plazo | `202` con `Location` hacia la reserva |
 
 Las URIs usan sustantivos en plural y en español, como en el resto del proyecto; la acción la expresa el método HTTP.
 

@@ -305,8 +305,8 @@ paths:
         Acepta la solicitud y la procesa de forma **asíncrona**: responde `202` y el comprador consulta
         `GET /reservas/{id}` hasta que el estado sea final (`pagada`, `rechazada`, `expirada` o `requiere_reembolso`).
 
-        **Es seguro reintentar.** Si la reserva ya está en `en_pago`, responde `202` con el mismo `Location` sin cambiar
-        nada. Si ya terminó o expiró, responde `409` (`reserva_no_pagable`).
+        **Es seguro reintentar.** Si la reserva ya está en `en_pago` y dentro de su plazo, responde `202` con el mismo
+        `Location` sin cambiar nada. Si expiró, terminó o está `pago_sin_confirmar`, responde `409` (`reserva_no_pagable`).
       parameters:
         - $ref: "#/components/parameters/ReservaId"
       responses:
