@@ -118,7 +118,7 @@ Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `
 
 ## Infraestructura y despliegue
 
-Para desarrollo local, un `docker-compose.yml` levanta PostgreSQL, Redis y RabbitMQ en contenedores (perfil `local`), evitando depender de las cuentas cloud durante el día a día. El esquema de base de datos se gestiona con migraciones versionadas (Flyway), nunca por generación automática del ORM (`ddl-auto`). Los endpoints quedan documentados de forma interactiva con OpenAPI/Swagger.
+Para desarrollo local, un `docker-compose.yml` levanta PostgreSQL, Redis, RabbitMQ y Keycloak en contenedores (perfil `local`), evitando depender de las cuentas cloud durante el día a día. El esquema de base de datos se gestiona con migraciones versionadas (Flyway), nunca por generación automática del ORM (`ddl-auto`). Los endpoints quedan documentados de forma interactiva con OpenAPI/Swagger.
 
 Pipeline de CI/CD, en orden:
 
