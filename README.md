@@ -172,7 +172,7 @@ stateDiagram-v2
 
 Estados de la **reserva**: `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Los finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`; `pago_sin_confirmar` (el proveedor no respondió en 5 minutos) **no es final** y se resuelve a `requiere_reembolso` o a `expirada` ([ADR-0017](docs/adr/0017-estado-pago-sin-confirmar.md)). Tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
 
-**Boleto disponible** significa una sola cosa en todo el sistema (A2, A3 y A4 del diseño de base de datos): está `disponible`, o está en `hold` con su reserva vencida, o está en `en_pago` con más de 5 minutos sin respuesta. Escríbelo en un solo lugar del código.
+**Boleto disponible** significa una sola cosa en todo el sistema: ver [qué cuenta como boleto disponible](docs/04-database-design.md#qué-cuenta-como-boleto-disponible). Escríbelo en un solo lugar del código.
 
 ## API
 
