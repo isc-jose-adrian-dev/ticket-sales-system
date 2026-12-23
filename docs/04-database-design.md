@@ -196,6 +196,8 @@ Marcar `pagada` o `rechazada` y pasar a `pago_sin_confirmar` usan condiciones de
 
 **Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, y libera los boletos que aún sean de esa reserva.
 
+**Rechazo fuera de plazo:** no hubo cobro, así que la reserva no pasa a `rechazada`. Si sigue en `en_pago`, pasa primero a `pago_sin_confirmar` y libera sus boletos; de `pago_sin_confirmar` pasa a `expirada`.
+
 ### Reglas de toda transacción que cambia estados
 
 1. Actualizar primero `reserva` y después `boleto`, para evitar deadlocks.
