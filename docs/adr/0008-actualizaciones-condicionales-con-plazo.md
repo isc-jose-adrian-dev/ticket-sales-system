@@ -54,4 +54,4 @@ Además, la transición `en_pago` a `expirada` pasa a ser `en_pago` a `pago_sin_
 
 El cobro tardío se marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, nunca desde `expirada`, que ya es final.
 
-La transición `en_pago` a `pago_sin_confirmar` la ejecutan la tarea de expiración y también `POST /reservas`, antes de insertar, sobre la reserva vencida del comprador.
+La transición `en_pago` a `pago_sin_confirmar` la ejecutan la tarea de expiración, `POST /reservas` (antes de insertar, sobre la reserva vencida del comprador) y el consumidor del pago cuando recibe un mensaje fuera de plazo.

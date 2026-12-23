@@ -90,7 +90,7 @@ El diagrama completo, la autenticación, la demo pública y las decisiones de di
 
 ## Interfaz de la API
 
-Seis endpoints: crear evento, consultar eventos (listado paginado) y consultar un evento (ambos públicos), crear reserva, consultar una reserva y solicitar su pago. El detalle de accesos, respuestas y reglas está en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, validaciones y errores) en el [diseño de la API](05-api-design.md). El contrato ejecutable está en [`openapi.yaml`](openapi.yaml).
+Seis endpoints: crear evento, consultar eventos (listado paginado) y consultar un evento (ambos públicos), crear reserva, consultar una reserva y solicitar su pago. Los accesos y las decisiones detrás de la interfaz están en el [documento de diseño](03-system-design.md#4-interfaz-de-la-api), y el contrato completo (campos, respuestas, validaciones y errores) en el [diseño de la API](05-api-design.md). El contrato ejecutable está en [`openapi.yaml`](openapi.yaml).
 
 ## Modelo de datos (alto nivel)
 
@@ -118,7 +118,7 @@ Si el comprador solicita el pago antes de que expire el hold, el boleto pasa a `
 
 ## Infraestructura y despliegue
 
-Para desarrollo local, un `docker-compose.yml` levanta PostgreSQL, Redis y RabbitMQ en contenedores (perfil `local`), evitando depender de las cuentas cloud durante el día a día. El esquema de base de datos se gestiona con migraciones versionadas (Flyway), nunca por generación automática del ORM (`ddl-auto`). Los endpoints quedan documentados de forma interactiva con OpenAPI/Swagger.
+Para desarrollo local, un `docker-compose.yml` levanta PostgreSQL, Redis, RabbitMQ y Keycloak en contenedores (perfil `local`), evitando depender de las cuentas cloud durante el día a día. El esquema de base de datos se gestiona con migraciones versionadas (Flyway), nunca por generación automática del ORM (`ddl-auto`). Los endpoints quedan documentados de forma interactiva con OpenAPI/Swagger.
 
 Pipeline de CI/CD, en orden:
 

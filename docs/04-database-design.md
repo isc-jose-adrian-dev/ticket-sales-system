@@ -23,7 +23,7 @@ La frecuencia es una estimación relativa, no una medición.
 
 ### Qué cuenta como boleto disponible
 
-A2, A3 y A4 comparten la misma definición, que debe escribirse una sola vez en lo posible:
+A2, A3, A4 y A10 comparten la misma definición, que debe escribirse una sola vez en lo posible:
 
 - está `disponible`, o
 - está en `hold` y su reserva ya venció, o
@@ -187,14 +187,16 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 | `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si está `en_pago` dentro de sus 5 minutos es un reintento (`202`); si expiró, terminó o venció ese plazo, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
-| `en_pago` a `pago_sin_confirmar` (A3, A8) | Pasados los 5 minutos | No hacer nada |
+| `en_pago` a `pago_sin_confirmar` (A3, A7, A8) | Pasados los 5 minutos | No hacer nada; el consumidor (A7) relee la reserva y sigue según su estado |
 | `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
 
 A3 pone al día también el `en_pago` vencido del comprador: `uq_reserva_en_curso` incluye `en_pago` y un índice parcial no compara contra la hora, así que, si la tarea no corrió, esa reserva seguiría bloqueando una nueva aunque ya no cuente como "en curso" ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
 
-El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
+Marcar `pagada` o `rechazada` y pasar a `pago_sin_confirmar` usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
 
 **Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, y libera los boletos que aún sean de esa reserva.
+
+**Rechazo fuera de plazo:** no hubo cobro, así que la reserva no pasa a `rechazada`. Si sigue en `en_pago`, pasa primero a `pago_sin_confirmar` y libera sus boletos; de `pago_sin_confirmar` pasa a `expirada`.
 
 ### Reglas de toda transacción que cambia estados
 
@@ -216,9 +218,9 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V6__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
 | `V7__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
 | `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
-| `V9__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
+| `V9__indice_pago_vencido` | T31 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
 
-T28 va antes que T17 porque T17 depende de ella. La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
+T28 y T31 no dependen entre sí: la que se integre primero toma la versión menor. La tabla muestra el orden previsto, no una numeración fija: la versión se asigna al integrar cada tarea.
 
 ## 8. Prueba en papel
 
@@ -238,7 +240,7 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Hallazgos
 
-1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
+1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T30, que implementa ese endpoint.
 2. **La liberación filtra por `reserva_id`.** La tarea de expiración libera los boletos de una reserva con `WHERE reserva_id = ?` y nunca por evento, para no tocar los que otro comprador ya tomó.
 
 ### Pendiente para la fase de diseño de la API

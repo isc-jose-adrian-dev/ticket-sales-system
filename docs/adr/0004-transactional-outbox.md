@@ -16,7 +16,7 @@ Transactional Outbox: el cambio de estado y el mensaje pendiente se guardan en l
 
 - La entrega es "al menos una vez": si la aplicación cae entre publicar y marcar, el mensaje se publica dos veces. La clave de idempotencia del pago lo cubre.
 - Con varias instancias, el publicador toma las filas con `SKIP LOCKED`.
-- Los fallos temporales del consumidor se reintentan hasta 3 veces con pausa creciente y después pasan a una Dead Letter Queue; los mensajes mal formados van directo a ella.
+- Los fallos temporales del consumidor tienen hasta 3 intentos con pausa creciente (ver [ADR-0012](0012-reintentos-y-dead-letter-queue.md)) y después pasan a una Dead Letter Queue; los mensajes mal formados van directo a ella.
 
 ## Alternativas consideradas
 

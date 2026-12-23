@@ -76,24 +76,19 @@ El pago es **simulado**: no hay integración con pasarelas reales.
 
 ## Reglas de negocio que no se pueden olvidar
 
-Son las que más fácilmente se rompen al implementar. Todas están justificadas en el [diseño del sistema](docs/03-system-design.md#6-decisiones-de-diseño).
+Son las que más fácilmente se rompen al implementar. Antes de tocar uno de estos temas, lee la regla donde está definida:
 
-- **El tiempo manda, no la tarea de expiración.** Render gratuito suspende la app tras 15 min sin tráfico, así que la tarea programada puede no correr. La fuente de verdad es la fecha límite guardada (`expira_en`): un boleto con hold vencido **cuenta como disponible y puede reservarse** aunque nadie lo haya liberado; y `GET /reservas/{id}` calcula `expirada` al leer. **Un `GET` nunca escribe.**
-- **Todo o nada.** Una reserva aparta todos los boletos pedidos o ninguno.
-- **La identidad sale del token** (`sub`), nunca del cuerpo de la petición.
-- **Un rol es un permiso sobre operaciones, no un rango.** Cada endpoint exige un rol y un token pasa si lo trae; con ambos roles se puede hacer lo que permita cualquiera. El rol se comprueba **antes** de buscar el recurso (un `organizer` en `GET /reservas/{id}` recibe `403`, no `404`). Ver la [matriz de acceso](docs/05-api-design.md#6-seguridad-en-el-contrato).
-- **Reserva ajena → `404`**, no `403`, y se registra en logs ([ADR-0005](docs/adr/0005-404-en-recursos-ajenos.md)).
-- **Los reintentos son seguros.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`); repetir `POST /reservas/{id}/pago` también es seguro ([cuándo y qué responde](docs/05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)). Repetir `POST /reservas` con otra cantidad responde `409` con el id de la existente.
-- **Antes de insertar se pone al día la reserva vencida del comprador** (`activa` a `expirada`; `en_pago` pasados 5 minutos a `pago_sin_confirmar`), porque el índice único parcial no compara contra la hora y, sin esto, una reserva vencida bloquearía una nueva si la tarea no corrió.
-- **La reserva en curso se busca antes de tomar boletos**; si fuera después, un reintento recibiría "no alcanzan" en lugar de su reserva.
-- **`en_pago` tiene su propio límite de 5 minutos** y la expiración de 10 minutos no lo toca. Un cobro exitoso fuera de plazo nunca se descarta: se marca `requiere_reembolso`. Sin respuesta en 5 minutos, la reserva pasa a `pago_sin_confirmar`, que **no es final**, para que el comprador no la dé por perdida.
-- **Idempotencia del pago:** la clave se genera **una sola vez**, al aceptar la solicitud, se guarda antes de publicar y se envía al proveedor en cada intento.
-- **Nunca llamar al proveedor de pagos dentro de una transacción de base de datos.**
-- **Transiciones de estado = actualizaciones condicionales** con estado de origen y plazo en el `WHERE`, verificando las filas modificadas ([ADR-0008](docs/adr/0008-actualizaciones-condicionales-con-plazo.md)). En transacciones que cambian estados, se actualiza primero `reserva` y después `boleto` (evita deadlocks), y la liberación filtra siempre por `reserva_id`.
-- **El cache sirve para mostrar; la base de datos, para decidir.** Las reservas nunca consultan Redis. Si Redis cae, se responde desde PostgreSQL; si falla la invalidación, la operación no falla.
-- **Esquema solo con Flyway**, nunca `ddl-auto`. Una migración ya integrada a `main` no se edita: se corrige con otra.
-- **Dinero:** `BigDecimal` en Java, `NUMERIC` en base, número decimal con exactamente dos decimales y notación plana en la API (`750.00`). Moneda siempre MXN.
-- **Fechas:** `Instant` / `TIMESTAMPTZ`; las respuestas van siempre en UTC (`Z`); una fecha sin zona horaria en la petición responde `400`.
+| Tema | Dónde está la regla |
+| --- | --- |
+| Vencimientos aunque la tarea de expiración no corra | [Diseño del sistema, 6.1](docs/03-system-design.md#61-expiración-que-no-depende-de-una-tarea-programada) |
+| Sobreventa y una sola reserva en curso | [6.2](docs/03-system-design.md#62-concurrencia-no-sobrevender) y [6.3](docs/03-system-design.md#63-una-reserva-en-curso-por-comprador-y-evento) |
+| Plazos del pago e idempotencia | [6.4](docs/03-system-design.md#64-pago-solicitado-cerca-del-límite-de-tiempo) y [6.5](docs/03-system-design.md#65-idempotencia-del-pago) |
+| Cambios de estado y transacciones | [Diseño de base de datos, 6](docs/04-database-design.md#6-concurrencia-y-transacciones) |
+| Cache | [Diseño del sistema, 6.7](docs/03-system-design.md#67-cache-de-disponibilidad) |
+| Identidad, roles y recursos ajenos | [Diseño de la API, 6](docs/05-api-design.md#6-seguridad-en-el-contrato) |
+| Reintentos del cliente | [Reserva](docs/05-api-design.md#reintento-de-post-reservas) y [pago](docs/05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño) |
+| Dinero y fechas | [Diseño de la API, 5](docs/05-api-design.md#5-convenciones-transversales) |
+| Esquema y migraciones | [Diseño de base de datos, 7](docs/04-database-design.md#7-migraciones) |
 
 ## Arquitectura
 
@@ -172,29 +167,20 @@ stateDiagram-v2
 
 Estados de la **reserva**: `activa`, `en_pago`, `pago_sin_confirmar`, `pagada`, `rechazada`, `expirada`, `requiere_reembolso`. Los finales son `pagada`, `rechazada`, `expirada` y `requiere_reembolso`; `pago_sin_confirmar` (el proveedor no respondió en 5 minutos) **no es final** y se resuelve a `requiere_reembolso` o a `expirada` ([ADR-0017](docs/adr/0017-estado-pago-sin-confirmar.md)). Tiene estado propio porque, al liberarse los boletos, hay que seguir sabiendo qué ocurrió.
 
-**Boleto disponible** significa una sola cosa en todo el sistema (A2, A3 y A4 del diseño de base de datos): está `disponible`, o está en `hold` con su reserva vencida, o está en `en_pago` con más de 5 minutos sin respuesta. Escríbelo en un solo lugar del código.
+**Boleto disponible** significa una sola cosa en todo el sistema: ver [qué cuenta como boleto disponible](docs/04-database-design.md#qué-cuenta-como-boleto-disponible). Escríbelo en un solo lugar del código.
 
 ## API
 
-Todas las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. Swagger UI y las rutas operativas quedan fuera de él. Contrato completo (campos, validaciones y errores) en el [diseño de la API](docs/05-api-design.md). El contrato ejecutable, fuente de verdad, está en [`docs/openapi.yaml`](docs/openapi.yaml).
-
-| Endpoint | Acceso | Respuestas principales |
+| Endpoint | Acceso | Para qué |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | `201` con el evento y `Location`; `400` si hay datos inválidos |
-| `GET /eventos` | Público | `200` con `{ datos, siguiente }`; paginación por cursor (`limite` 1–50, 20 por defecto; `despues` opaco), ordenada por `fecha` e `id`; incluye agotados con `boletosDisponibles: 0` |
-| `GET /eventos/{id}` | Público | `200`, también si el evento ya pasó; `404` |
-| `POST /reservas` | `buyer` | `201`; `200` si es reintento con la misma cantidad; `400` cantidad fuera de 1–3; `409` no alcanzan, otra cantidad en curso o evento pasado; `422` evento inexistente |
-| `GET /reservas/{id}` | `buyer`, solo dueño | `200` con `id`, `eventoId`, `estado`, `cantidad`, `importe`, `venceEn`; `404` |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | `202` (también en un reintento dentro del plazo de `en_pago`); `404`; `409` si expiró, ya terminó o venció ese plazo |
+| `POST /eventos` | `organizer` | Crear un evento |
+| `GET /eventos` | Público | Listar los eventos que no han pasado |
+| `GET /eventos/{id}` | Público | Consultar un evento |
+| `POST /reservas` | `buyer` | Reservar boletos |
+| `GET /reservas/{id}` | `buyer`, solo dueño | Consultar la reserva y el resultado del pago |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | Solicitar el pago |
 
-Convenciones transversales:
-
-- **Errores:** `application/problem+json` (RFC 9457) con un `codigo` estable (`validacion`, `boletos_insuficientes`, `reserva_en_curso`, `evento_pasado`, `reserva_no_pagable`, `evento_no_encontrado`, …). El cliente decide con `codigo`, nunca con `detail`. Una validación devuelve **todos** sus errores a la vez. Nunca se exponen trazas ni nombres de restricciones.
-- **Orden de comprobaciones:** `401` → `429` → `403` → `400` → `422`/`409`.
-- **Seguridad:** el `401` incluye `WWW-Authenticate: Bearer` y, junto con el `403`, usa el formato de error de la API (Spring Security los devuelve vacíos por defecto). En un endpoint público, un token inválido se ignora (Spring lo rechaza por defecto).
-- **Rechazo de campos desconocidos** o controlados por el servidor (`id`, `boletosDisponibles`): `400`. Spring los ignora por defecto, así que hay que configurarlo.
-- **Límite de peticiones:** `429` con `Retry-After`; 60/min por IP en la consulta pública y 30/min por usuario en los autenticados (configurables).
-- **Nombres:** JSON en `camelCase`; valores de `estado` y `codigo` en minúsculas con guion bajo.
+Las rutas cuelgan de `/v1`. Campos, respuestas, [errores](docs/05-api-design.md#4-errores) y [convenciones](docs/05-api-design.md#5-convenciones-transversales) están en el [diseño de la API](docs/05-api-design.md); el contrato ejecutable, fuente de verdad, en [`docs/openapi.yaml`](docs/openapi.yaml).
 
 ## Decisiones de diseño
 
@@ -223,15 +209,7 @@ La tabla completa de trade-offs, con "lo revisaría si…", está en el [diseño
 
 ## Objetivos de calidad
 
-| Categoría | Criterio medible |
-| --- | --- |
-| Concurrencia | 0 sobreventas en prueba con N hilos simultáneos |
-| Resiliencia | Reprocesar un mismo mensaje de pago no genera doble cobro ni doble venta |
-| Rendimiento | p95 < 300 ms en la primera página de `GET /eventos`, con k6 (1 evento, 500 boletos, 100 usuarios concurrentes, servicio ya activo) |
-| Observabilidad | Logs estructurados por cada hold, confirmación y expiración |
-| Seguridad | 401 sin token válido; 403 sin el rol requerido; 404 ante una reserva ajena |
-| Protección contra abuso | 429 con `Retry-After` al superar 60/min por IP (consulta pública) o 30/min por usuario (autenticados) |
-| Expiración consistente | Un boleto con hold vencido aparece disponible y puede reservarse aunque la tarea de expiración no haya corrido |
+Concurrencia sin sobreventas, pagos que toleran mensajes repetidos, consulta de disponibilidad rápida bajo carga, logs, seguridad por rol, límite de peticiones y expiración consistente. Los criterios medibles están en los [requisitos no funcionales](docs/01-spec.md#requisitos-no-funcionales) del spec.
 
 ## Stack
 
@@ -247,25 +225,9 @@ Además: Docker, OpenAPI/Swagger, GitHub Actions y TDD en la lógica core. El pr
 
 ## Plan de construcción
 
-El backlog tiene 28 tareas (T01–T28) en 8 fases. **Los IDs no siguen el orden de construcción:** el orden lo dan las dependencias (T11 antes que T10, T13 antes que T12, T28 antes que T17).
+Las tareas, con sus fases, dependencias, ramas, criterios de aceptación y estado, están en el [backlog](docs/02-backlog-tasks.md). **Los IDs no siguen el orden de construcción:** el orden lo dan las dependencias.
 
-| Fase | Tareas | Resultado |
-| --- | --- | --- |
-| 0 – Setup | T01–T07 | Estructura base, Docker Compose, cuentas cloud (Neon, Upstash, CloudAMQP), Keycloak y conexión de la app a los servicios |
-| 1 – Dominio | T08, T09, T11, T10 | Flyway, entidades Evento y Boleto, `POST /eventos` |
-| 2 – Concurrencia | T13, T12, T14, T15 | Reserva con hold, consulta de eventos, `SKIP LOCKED` con índice único, expiración |
-| 3 – Mensajería | T16, T28, T17, T18 | Solicitud de pago y outbox, publicador, consumo idempotente (incluye `GET /reservas/{id}`), notificación |
-| 4 – Cache | T19 | Disponibilidad en Redis |
-| 5 – Observabilidad y seguridad | T20, T21, T27 | Logs estructurados, acceso por rol, rate limit |
-| 6 – Pruebas y documentación | T22, T23, T24 | Swagger, prueba de carga k6, README final y ADRs de infraestructura |
-| 7 – CI/CD | T25, T26 | GitHub Actions y despliegue en Render |
-
-Detalles a tener presentes:
-
-- **`GET /reservas/{id}` (RF-10) se implementa dentro de T17**, no en T13.
-- Las migraciones de Flyway se crean **una por tarea**, con la numeración prevista en el [diseño de base de datos](docs/04-database-design.md#7-migraciones) (`V1__crear_evento` … `V9__indice_pago_vencido`; T28 va antes que T17, así que sus números van en ese orden). La versión final se asigna al integrar cada tarea.
-- T25 (CI) solo depende de T01: conviene adelantarlo para que `main` quede protegida cuanto antes.
-- T24 (documentación) depende también de T26, porque los usuarios de demostración, la URL pública y las instrucciones de la nube solo existen tras el despliegue. Incluye dejar este README con instrucciones reales de ejecución local y en la nube, el enlace a Swagger UI, los usuarios de demostración y el aviso de arranque lento, y agregar al menos 3 ADRs de infraestructura (RabbitMQ vs Kafka, Flyway vs `ddl-auto`, Render + Neon vs AWS).
+El orden previsto de las migraciones de Flyway está en el [diseño de base de datos](docs/04-database-design.md#7-migraciones).
 
 ## Cómo trabajar en el proyecto
 
@@ -284,7 +246,7 @@ Detalles a tener presentes:
 ├── README.md
 ├── docs/
 │   ├── 01-spec.md               # qué debe hacer el sistema
-│   ├── 02-backlog-tasks.md      # tareas T01–T28
+│   ├── 02-backlog-tasks.md      # tareas de construcción, pruebas y despliegue
 │   ├── 03-system-design.md      # arquitectura, flujos, decisiones, trade-offs
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
@@ -333,12 +295,12 @@ Resumen de la [sección 8 del diseño del sistema](docs/03-system-design.md#8-ri
 
 ## Fuera de alcance
 
-Autenticación propia, interfaz de usuario final, pasarelas de pago reales, permisos granulares o panel de administración, butacas numeradas, que un organizador reserve o compre boletos, cancelación de reservas, microservicios o Kubernetes, reembolsos (solo se marca `requiere_reembolso`), reportes, analítica y multi-moneda/idioma.
+La lista está en la sección [Alcance](docs/01-spec.md#alcance) del spec, bajo "No incluye".
 
 ## Mapa de la documentación
 
 - [Especificación técnica](docs/01-spec.md) — requisitos, alcance y criterios de aceptación
-- [Backlog de tareas](docs/02-backlog-tasks.md) — T01–T28 con dependencias, ramas y criterios
+- [Backlog de tareas](docs/02-backlog-tasks.md) — tareas con dependencias, ramas y criterios
 - [Diseño del sistema](docs/03-system-design.md) — arquitectura, flujos, decisiones y trade-offs
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
