@@ -156,13 +156,18 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 ```
 1. Recibe "pago solicitado"
-2. Comprueba que la reserva siga en en_pago y dentro de 5 minutos
-     si no: no cobra; consulta al proveedor por la clave y,
-            si ya hubo cobro, marca requiere_reembolso;
-            si no hubo cobro, marca expirada (estaba en pago_sin_confirmar)
+2. Comprueba el estado y el plazo de la reserva
+     estado final                -> no hace nada (duplicado o ya resuelto)
+     en_pago dentro de 5 minutos -> sigue en el paso 3
+     en_pago fuera de plazo      -> la pasa a pago_sin_confirmar (libera sus boletos)
+                                    y sigue como el caso siguiente
+     pago_sin_confirmar          -> no cobra; consulta al proveedor por la clave:
+                                      hubo cobro    -> requiere_reembolso
+                                      no hubo cobro -> expirada
 3. Llama al proveedor con la clave de idempotencia
-4. Éxito: reserva pagada y boletos vendidos; se registra la notificación
-   Rechazo: reserva rechazada y boletos disponibles
+4. Éxito dentro del plazo: reserva pagada y boletos vendidos; se registra la notificación
+   Éxito fuera de plazo:   requiere_reembolso
+   Rechazo:                reserva rechazada y boletos disponibles
 ```
 
 ## 6. Decisiones de diseño
@@ -193,7 +198,7 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
 
 **Problema.** Dos peticiones simultáneas del mismo comprador. `SKIP LOCKED` no ayuda: bloquea filas existentes y aquí aún no hay ninguna.
 
-**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se expira la reserva vencida del comprador y se busca su reserva en curso: si la cantidad coincide se devuelve (`200`, un reintento) y si difiere se responde `409`. La búsqueda va **antes** de tomar boletos: si fuera después, un reintento con pocos boletos restantes recibiría un `409` de "no alcanzan" en lugar de su reserva. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md), [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](05-api-design.md#reintento-de-post-reservas).
+**Decisión.** Índice único parcial sobre `(comprador_id, evento_id)` para estados `activa` y `en_pago`. Antes de insertar, se pone al día la reserva vencida del comprador (`activa` a `expirada`; `en_pago` a `pago_sin_confirmar`) y se busca su reserva en curso: si la cantidad coincide se devuelve (`200`, un reintento) y si difiere se responde `409`. La búsqueda va **antes** de tomar boletos: si fuera después, un reintento con pocos boletos restantes recibiría un `409` de "no alcanzan" en lugar de su reserva. Ver [ADR-0002](adr/0002-indice-unico-parcial-reserva-en-curso.md), [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md) y el [diseño de la API](05-api-design.md#reintento-de-post-reservas).
 
 **Alternativa descartada.** Consulta previa o trigger: ninguno ve la fila no confirmada de otra transacción.
 
@@ -249,7 +254,7 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | 3 intentos y DLQ | Reintentar siempre | Un mensaje dañado no se repite sin fin | Alguien debe revisar la DLQ | Las fallas duraran más que los reintentos |
 | Control en la base de datos | `synchronized` | Funciona con varias instancias | La lógica depende de la base | La fuente de verdad cambiara de sistema |
 | `SKIP LOCKED` | Bloqueo optimista o con espera | Poca espera con mucha competencia | Algún 409 evitable | Se eligieran butacas concretas |
-| Índice único parcial | Consulta previa o trigger | La unicidad queda garantizada | Expirar antes de insertar | La regla permitiera varias reservas |
+| Índice único parcial | Consulta previa o trigger | La unicidad queda garantizada | Poner al día antes de insertar | La regla permitiera varias reservas |
 | Clave natural (comprador, evento) para reintentar la reserva | Header `Idempotency-Key` | Sin guardar claves ni definir su vigencia | No distingue un reintento de una segunda petición con la misma cantidad | Un cliente no pudiera apoyarse en esa pareja |
 | Listar los eventos agotados con disponibilidad 0 | Ocultarlos | El evento no aparece y desaparece cuando expiran holds | Listado algo más largo | Hubiera muchos eventos agotados que filtrar |
 | Expiración al consultar y reservar | Depender solo de la tarea | Correcto aunque la app haya dormido | Consultas más complejas | Afectara el rendimiento |
@@ -294,3 +299,4 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 | [0015](adr/0015-errores-con-problem-details.md) | Errores con Problem Details y un `codigo` estable |
 | [0016](adr/0016-dinero-como-numero-decimal.md) | Los montos viajan como número decimal con dos decimales, en MXN |
 | [0017](adr/0017-estado-pago-sin-confirmar.md) | Estado `pago_sin_confirmar` para el pago que no respondió a tiempo |
+| [0018](adr/0018-modulos-del-monolito-y-sentido-de-dependencias.md) | Módulos de negocio del monolito y dependencias en un solo sentido |
