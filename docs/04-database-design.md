@@ -187,12 +187,12 @@ Cada transición es una **actualización condicional**: el `WHERE` incluye el es
 | `activa` a `en_pago` (A5) | Dentro de `expira_en` | Se relee la reserva: si está `en_pago` dentro de sus 5 minutos es un reintento (`202`); si expiró, terminó o venció ese plazo, no se acepta el pago (`409`) |
 | `activa` a `expirada` (A3, A8) | Pasado `expira_en` | No hacer nada |
 | `en_pago` a `pagada` o `rechazada` (A7) | Dentro de los 5 minutos | Ver abajo |
-| `en_pago` a `pago_sin_confirmar` (A3, A8) | Pasados los 5 minutos | No hacer nada |
+| `en_pago` a `pago_sin_confirmar` (A3, A7, A8) | Pasados los 5 minutos | No hacer nada; el consumidor (A7) relee la reserva y sigue según su estado |
 | `pago_sin_confirmar` a `requiere_reembolso` o `expirada` (A7) | El proveedor confirma o descarta el cobro | No hacer nada: otro proceso ya lo resolvió |
 
 A3 pone al día también el `en_pago` vencido del comprador: `uq_reserva_en_curso` incluye `en_pago` y un índice parcial no compara contra la hora, así que, si la tarea no corrió, esa reserva seguiría bloqueando una nueva aunque ya no cuente como "en curso" ([ADR-0017](adr/0017-estado-pago-sin-confirmar.md)).
 
-El consumidor y la expiración usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
+Marcar `pagada` o `rechazada` y pasar a `pago_sin_confirmar` usan condiciones de plazo opuestas, así que el resultado no depende de quién llegue primero. El reloj es el de la base de datos.
 
 **Cobro exitoso fuera de plazo:** el consumidor nunca lo descarta. Marca `requiere_reembolso` desde `en_pago` o `pago_sin_confirmar`, y libera los boletos que aún sean de esa reserva.
 
