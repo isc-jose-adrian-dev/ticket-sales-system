@@ -165,9 +165,11 @@ Después: el publicador lo envía a RabbitMQ y el consumidor lo procesa
                                       hubo cobro    -> requiere_reembolso
                                       no hubo cobro -> expirada
 3. Llama al proveedor con la clave de idempotencia
-4. Éxito dentro del plazo: reserva pagada y boletos vendidos; se registra la notificación
-   Éxito fuera de plazo:   requiere_reembolso
-   Rechazo:                reserva rechazada y boletos disponibles
+4. Éxito dentro del plazo:   reserva pagada y boletos vendidos; se registra la notificación
+   Éxito fuera de plazo:     requiere_reembolso
+   Rechazo dentro del plazo: reserva rechazada y boletos disponibles
+   Rechazo fuera de plazo:   no hubo cobro -> expirada (pasando por pago_sin_confirmar,
+                             que libera sus boletos)
 ```
 
 ## 6. Decisiones de diseño
