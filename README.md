@@ -247,25 +247,9 @@ Además: Docker, OpenAPI/Swagger, GitHub Actions y TDD en la lógica core. El pr
 
 ## Plan de construcción
 
-El backlog tiene 28 tareas (T01–T28) en 8 fases. **Los IDs no siguen el orden de construcción:** el orden lo dan las dependencias (T11 antes que T10, T13 antes que T12, T28 antes que T17).
+Las tareas, con sus fases, dependencias, ramas, criterios de aceptación y estado, están en el [backlog](docs/02-backlog-tasks.md). **Los IDs no siguen el orden de construcción:** el orden lo dan las dependencias.
 
-| Fase | Tareas | Resultado |
-| --- | --- | --- |
-| 0 – Setup | T01–T07 | Estructura base, Docker Compose, cuentas cloud (Neon, Upstash, CloudAMQP), Keycloak y conexión de la app a los servicios |
-| 1 – Dominio | T08, T09, T11, T10 | Flyway, entidades Evento y Boleto, `POST /eventos` |
-| 2 – Concurrencia | T13, T12, T14, T15 | Reserva con hold, consulta de eventos, `SKIP LOCKED` con índice único, expiración |
-| 3 – Mensajería | T16, T28, T17, T18 | Solicitud de pago y outbox, publicador, consumo idempotente (incluye `GET /reservas/{id}`), notificación |
-| 4 – Cache | T19 | Disponibilidad en Redis |
-| 5 – Observabilidad y seguridad | T20, T21, T27 | Logs estructurados, acceso por rol, rate limit |
-| 6 – Pruebas y documentación | T22, T23, T24 | Swagger, prueba de carga k6, README final y ADRs de infraestructura |
-| 7 – CI/CD | T25, T26 | GitHub Actions y despliegue en Render |
-
-Detalles a tener presentes:
-
-- **`GET /reservas/{id}` (RF-10) se implementa dentro de T17**, no en T13.
-- Las migraciones de Flyway se crean **una por tarea**, con la numeración prevista en el [diseño de base de datos](docs/04-database-design.md#7-migraciones) (`V1__crear_evento` … `V9__indice_pago_vencido`; T28 va antes que T17, así que sus números van en ese orden). La versión final se asigna al integrar cada tarea.
-- T25 (CI) solo depende de T01: conviene adelantarlo para que `main` quede protegida cuanto antes.
-- T24 (documentación) depende también de T26, porque los usuarios de demostración, la URL pública y las instrucciones de la nube solo existen tras el despliegue. Incluye dejar este README con instrucciones reales de ejecución local y en la nube, el enlace a Swagger UI, los usuarios de demostración y el aviso de arranque lento, y agregar al menos 3 ADRs de infraestructura (RabbitMQ vs Kafka, Flyway vs `ddl-auto`, Render + Neon vs AWS).
+El orden previsto de las migraciones de Flyway está en el [diseño de base de datos](docs/04-database-design.md#7-migraciones).
 
 ## Cómo trabajar en el proyecto
 
@@ -284,7 +268,7 @@ Detalles a tener presentes:
 ├── README.md
 ├── docs/
 │   ├── 01-spec.md               # qué debe hacer el sistema
-│   ├── 02-backlog-tasks.md      # tareas T01–T28
+│   ├── 02-backlog-tasks.md      # tareas de construcción, pruebas y despliegue
 │   ├── 03-system-design.md      # arquitectura, flujos, decisiones, trade-offs
 │   ├── 04-database-design.md    # esquema, integridad, índices, migraciones
 │   ├── 05-api-design.md         # contrato de la API y errores
@@ -338,7 +322,7 @@ Autenticación propia, interfaz de usuario final, pasarelas de pago reales, perm
 ## Mapa de la documentación
 
 - [Especificación técnica](docs/01-spec.md) — requisitos, alcance y criterios de aceptación
-- [Backlog de tareas](docs/02-backlog-tasks.md) — T01–T28 con dependencias, ramas y criterios
+- [Backlog de tareas](docs/02-backlog-tasks.md) — tareas con dependencias, ramas y criterios
 - [Diseño del sistema](docs/03-system-design.md) — arquitectura, flujos, decisiones y trade-offs
 - [Diseño de base de datos](docs/04-database-design.md) — esquema, integridad, índices y migraciones
 - [Diseño de la API](docs/05-api-design.md) — contrato, errores y convenciones
