@@ -75,30 +75,21 @@ Decisiones sobre el modelo:
 
 ## 4. Interfaz de la API
 
-| Endpoint | Acceso | Respuestas principales |
+| Endpoint | Acceso | Para qué |
 | --- | --- | --- |
-| `POST /eventos` | `organizer` | 201 con el evento en el cuerpo y `Location` hacia `/eventos/{id}`; 400 si los datos son inválidos, la fecha no es futura o la capacidad supera el límite |
-| `GET /eventos` | Público | 200 con una página (ordenada por `fecha`, paginación por cursor); lista los eventos que no han pasado, incluidos los agotados (con disponibilidad 0) |
-| `GET /eventos/{id}` | Público | 200, también si el evento ya pasó; 404 |
-| `POST /reservas` | `buyer` | 201; 200 si es un reintento con la misma cantidad; 400 si la cantidad no está entre 1 y 3; 409 si no alcanzan los boletos o si ya hay una reserva en curso con otra cantidad; 422 si el evento no existe; 409 si ya pasó |
-| `GET /reservas/{id}` | `buyer`, solo dueño | 200; 404 |
-| `POST /reservas/{id}/pago` | `buyer`, solo dueño | 202 ([reintento del pago](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)); 404; 409 si la reserva expiró o ya terminó |
+| `POST /eventos` | `organizer` | Crear un evento con su capacidad |
+| `GET /eventos` | Público | Listar los eventos que no han pasado |
+| `GET /eventos/{id}` | Público | Consultar un evento, aunque ya haya pasado |
+| `POST /reservas` | `buyer` | Apartar de 1 a 3 boletos |
+| `GET /reservas/{id}` | `buyer`, solo dueño | Consultar el estado de la reserva y del pago |
+| `POST /reservas/{id}/pago` | `buyer`, solo dueño | Solicitar el pago |
 
-Reglas:
+El contrato (campos, respuestas, errores, reintentos, paginación, dinero y versión) está en el [diseño de la API](05-api-design.md) y en [`openapi.yaml`](openapi.yaml), que es la fuente de verdad; quién puede llamar qué y qué se revela, en su [sección de seguridad](05-api-design.md#6-seguridad-en-el-contrato).
 
-- **La identidad sale del token**, nunca del cuerpo. `POST /reservas` recibe solo `eventoId` y `cantidad`; si recibiera el comprador, cualquiera podría reservar a nombre de otro.
-- **401, 403 y 404.** `401` sin token válido; `403` con token válido pero sin el rol; `404` ante una reserva ajena y se registra en logs. Un `403` sobre una reserva ajena confirmaría que existe. Ver [ADR-0005](adr/0005-404-en-recursos-ajenos.md).
-- **Roles por operación.** Cada endpoint exige un rol; un token con ambos roles puede hacer lo que permita cualquiera, y un `organizer` recibe `403` en los endpoints de compra. La matriz completa está en el [diseño de la API](05-api-design.md#6-seguridad-en-el-contrato).
-- **El estado se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció su plazo, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, aunque la tarea de expiración no haya corrido. No modifica datos.
-- **El pago es asíncrono.** Responde `202 Accepted` con `Location` hacia la reserva, y el cliente consulta `GET /reservas/{id}`. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
+Decisiones de diseño detrás de la interfaz:
+
+- **El pago es asíncrono.** La petición no espera al proveedor y el cliente consulta la reserva. Se prefirió consulta periódica a SSE, WebSocket o webhook porque funciona con Swagger y es suficiente para la carga.
 - **Consulta pública.** `GET /eventos` y `GET /eventos/{id}` no exigen token para que la demo se vea sin registrarse. Se acepta el riesgo de extracción de datos y abuso de cuotas, mitigado con cache y límite de peticiones.
-- **Contrato ejecutable.** El contrato se escribe en [`openapi.yaml`](openapi.yaml) antes que el código y es la fuente de verdad; el código lo cumple y una prueba compara ambos. Ver el [diseño de la API](05-api-design.md#7-contrato-ejecutable).
-- **Versión.** Las rutas cuelgan de `/v1`; en los documentos se escriben sin el prefijo. Ver el [diseño de la API](05-api-design.md#52-versionado).
-- **Paginación por cursor.** `GET /eventos` entrega una página a la vez, ordenada por `fecha`. El cursor es opaco y estable aunque el conjunto cambie con el tiempo (los eventos salen al llegar su hora). Ver el [diseño de la API](05-api-design.md#35-paginación-del-listado) y el [ADR-0014](adr/0014-paginacion-por-cursor-y-consulta-de-evento.md).
-- **Errores.** Todos usan el formato `application/problem+json` con un `codigo` estable, y una validación devuelve todos sus errores a la vez. El catálogo está en el [diseño de la API](05-api-design.md#4-errores) y la decisión en el [ADR-0015](adr/0015-errores-con-problem-details.md).
-- **Dinero.** Los montos son números decimales con dos decimales, en MXN, y el servidor calcula el `importe` de la reserva. Ver el [diseño de la API](05-api-design.md#51-dinero) y el [ADR-0016](adr/0016-dinero-como-numero-decimal.md).
-- **Reintentos.** Repetir `POST /reservas` con la misma cantidad devuelve la reserva existente (`200`), y repetir `POST /reservas/{id}/pago` también es seguro ([cuándo y qué responde](05-api-design.md#solicitar-el-pago-dos-veces-cierra-el-riesgo-2-del-diseño)). Así el cliente puede reintentar sin saber si su petición anterior llegó. El contrato completo (campos, validaciones y errores) está en el [diseño de la API](05-api-design.md) y la decisión en el [ADR-0013](adr/0013-reintento-de-reserva-con-clave-natural.md).
-- **429.** Todos los endpoints pueden responder `429` con `Retry-After` al superar el límite.
 
 ## 5. Flujos principales
 
@@ -240,7 +231,7 @@ Con 100 consultas por segundo y un registro en cache, un TTL de 30 s hace unas 2
 
 ### 6.8 Límite de peticiones
 
-60 por minuto por IP en la consulta pública y 30 por minuto por usuario en los endpoints autenticados (valores iniciales, configurables). El contador vive en la memoria de la aplicación porque hay una sola instancia. Ver [ADR-0006](adr/0006-rate-limit-en-memoria.md). Frena abusos sencillos, no un DDoS distribuido.
+Los límites están en el requisito [Protección contra abuso](01-spec.md#requisitos-no-funcionales) del spec. El contador vive en la memoria de la aplicación porque hay una sola instancia. Ver [ADR-0006](adr/0006-rate-limit-en-memoria.md). Frena abusos sencillos, no un DDoS distribuido.
 
 ## 7. Trade-offs
 
