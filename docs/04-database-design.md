@@ -23,7 +23,7 @@ La frecuencia es una estimación relativa, no una medición.
 
 ### Qué cuenta como boleto disponible
 
-A2, A3 y A4 comparten la misma definición, que debe escribirse una sola vez en lo posible:
+A2, A3, A4 y A10 comparten la misma definición, que debe escribirse una sola vez en lo posible:
 
 - está `disponible`, o
 - está en `hold` y su reserva ya venció, o
