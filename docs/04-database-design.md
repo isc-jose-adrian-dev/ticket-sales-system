@@ -218,9 +218,9 @@ El esquema crece con migraciones de Flyway incrementales: cada tarea agrega solo
 | `V6__indice_reserva_vencida` | T15 | `ix_reserva_activa_vence` |
 | `V7__agregar_pago_y_outbox` | T16 | Columnas de pago y sus restricciones, tabla `mensaje_outbox` |
 | `V8__indice_outbox_pendiente` | T28 | `ix_outbox_pendiente` |
-| `V9__indice_pago_vencido` | T17 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
+| `V9__indice_pago_vencido` | T31 | `ix_reserva_en_pago_desde`; la tarea de expiración empieza a liberar `en_pago` |
 
-T28 va antes que T17 porque T17 depende de ella. La tabla muestra el orden, no una numeración fija: la versión se asigna al integrar cada tarea.
+T28 y T31 no dependen entre sí: la que se integre primero toma la versión menor. La tabla muestra el orden previsto, no una numeración fija: la versión se asigna al integrar cada tarea.
 
 ## 8. Prueba en papel
 
@@ -240,7 +240,7 @@ Se recorre el esquema contra un caso incómodo: la aplicación duerme y la tarea
 
 ### Hallazgos
 
-1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T17, que implementa ese endpoint.
+1. **El estado que se muestra se calcula al leer.** `GET /reservas/{id}` responde `expirada` si la reserva está `activa` y venció `expira_en`, o `pago_sin_confirmar` si está `en_pago` y pasaron 5 minutos, sin modificar nada. Es el mismo principio de la disponibilidad. Se asigna a T30, que implementa ese endpoint.
 2. **La liberación filtra por `reserva_id`.** La tarea de expiración libera los boletos de una reserva con `WHERE reserva_id = ?` y nunca por evento, para no tocar los que otro comprador ya tomó.
 
 ### Pendiente para la fase de diseño de la API
