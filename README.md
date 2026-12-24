@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación iniciada.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 18 ADRs están escritos. El código es por ahora la estructura base (T01): esqueleto de Spring Boot, módulos vacíos y `Dockerfile`. Las demás tareas del [backlog](docs/02-backlog-tasks.md) están pendientes. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación iniciada.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 18 ADRs están escritos. El código es por ahora la estructura base (T01): esqueleto de Spring Boot, módulos vacíos y `Dockerfile`. El CI (T25) ya compila, prueba y valida el contrato en cada Pull Request, y `main` no admite integrar sin esos checks ([configuración](docs/tasks/T25.md#configuración-aplicada-2026-12-24)). Las demás tareas del [backlog](docs/02-backlog-tasks.md) están pendientes. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -243,6 +243,7 @@ El orden previsto de las migraciones de Flyway está en el [diseño de base de d
 
 ```
 .
+├── .github/workflows/ci.yml     # build, pruebas y linter del contrato
 ├── README.md
 ├── docs/
 │   ├── 01-spec.md               # qué debe hacer el sistema
