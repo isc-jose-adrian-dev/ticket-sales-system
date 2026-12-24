@@ -25,3 +25,17 @@ jobs:
       
       - name: Build with Maven
         run: ./mvnw -B verify
+
+  lint-contract:
+    name: lint-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      
+      - name: Set up Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      
+      - name: Lint OpenAPI contract
+        run: npx --yes @redocly/cli@2.98.0 lint docs/openapi.yaml
