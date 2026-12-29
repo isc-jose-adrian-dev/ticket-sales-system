@@ -262,7 +262,7 @@ El orden previsto de las migraciones de Flyway está en el [diseño de base de d
 
 ## Cómo ejecutar
 
-Por ahora la aplicación arranca sin servicios externos y todavía no tiene endpoints de negocio: solo el de salud (`/actuator/health/liveness`), que no pide token. Escucha en el puerto que indique la variable `PORT` o, si no existe, en el 8080.
+Por ahora la aplicación arranca sin servicios externos y todavía no tiene endpoints de negocio: solo los de salud de Actuator, que no piden token; Render consulta `/actuator/health/liveness`. Escucha en el puerto que indique la variable `PORT` o, si no existe, en el 8080.
 
 ```bash
 # Con JDK 25 (en Windows, .\mvnw.cmd)
