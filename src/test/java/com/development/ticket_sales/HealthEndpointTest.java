@@ -21,4 +21,10 @@ class HealthEndpointTest {
                 .andExpect(status().isOk());
     }
 
+    @Test
+    void envWithoutAuthHeaderReturns404() throws Exception {
+        mockMvc.perform(get("/actuator/env"))
+                .andExpect(status().isNotFound());
+    }
+
 }
