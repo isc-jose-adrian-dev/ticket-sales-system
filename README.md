@@ -262,7 +262,7 @@ El orden previsto de las migraciones de Flyway está en el [diseño de base de d
 
 ## Cómo ejecutar
 
-Por ahora la aplicación arranca sin servicios externos y no tiene endpoints: cualquier ruta responde `404`. Escucha en el puerto 8080.
+Por ahora la aplicación arranca sin servicios externos y todavía no tiene endpoints de negocio: solo el de salud (`/actuator/health/liveness`), que no pide token. Escucha en el puerto que indique la variable `PORT` o, si no existe, en el 8080.
 
 ```bash
 # Con JDK 25 (en Windows, .\mvnw.cmd)
@@ -272,6 +272,8 @@ Por ahora la aplicación arranca sin servicios externos y no tiene endpoints: cu
 docker build -t ticket-sales .
 docker run --rm -p 8080:8080 ticket-sales
 ```
+
+Esta versión mínima ya está desplegada en Render, declarada en [`render.yaml`](render.yaml): [comprobar que responde](https://ticket-sales-1e8l.onrender.com/actuator/health/liveness). Si lleva 15 minutos sin tráfico, la primera petición tarda cerca de un minuto mientras el servicio despierta. Aún no se conecta a base de datos, cache, mensajería ni Keycloak.
 
 Las instrucciones completas (local y nube) se escribirán en T24, cuando existan `docker-compose.yml` (T02), el perfil `local` y el despliegue (T26).
 
