@@ -2,7 +2,7 @@
 
 API REST de reservas y venta de boletos para eventos: control de concurrencia sin sobreventa, holds con expiración automática, procesamiento asíncrono e idempotente de pagos con RabbitMQ, cache con Redis y autenticación con Keycloak.
 
-> **Estado: diseño avanzado, implementación iniciada.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 18 ADRs están escritos. El código es por ahora la estructura base (T01): esqueleto de Spring Boot, módulos vacíos y `Dockerfile`. El CI (T25) ya compila, prueba y valida el contrato en cada Pull Request, y `main` no admite integrar sin esos checks ([configuración](docs/tasks/T25.md#configuración-aplicada-2026-12-24)). Las demás tareas del [backlog](docs/02-backlog-tasks.md) están pendientes. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
+> **Estado: diseño avanzado, implementación iniciada.** Spec, backlog, diseño del sistema, diseño de base de datos, diseño de la API con su contrato OpenAPI (revisado con una prueba en papel) y 18 ADRs están escritos. El código es por ahora la estructura base (T01): esqueleto de Spring Boot, módulos vacíos, `Dockerfile` y el endpoint de salud (`/actuator/health/liveness`). El CI (T25) ya compila, prueba y valida el contrato en cada Pull Request, y `main` no admite integrar sin esos checks ([configuración](docs/tasks/T25.md#configuración-aplicada-2026-12-24)). Esta versión ya se encuentra desplegada en Render (T29); para comprobarlo ver [cómo ejecutar](#cómo-ejecutar). Las demás tareas del [backlog](docs/02-backlog-tasks.md) están pendientes. Todo lo que este README describe como funcionalidad es el alcance diseñado, no algo ya construido.
 
 ## Índice
 
@@ -262,7 +262,7 @@ El orden previsto de las migraciones de Flyway está en el [diseño de base de d
 
 ## Cómo ejecutar
 
-Por ahora la aplicación arranca sin servicios externos y no tiene endpoints: cualquier ruta responde `404`. Escucha en el puerto 8080.
+Por ahora la aplicación arranca sin servicios externos y todavía no tiene endpoints de negocio: solo los de salud de Actuator, que no piden token; Render consulta `/actuator/health/liveness`. Escucha en el puerto que indique la variable `PORT` o, si no existe, en el 8080.
 
 ```bash
 # Con JDK 25 (en Windows, .\mvnw.cmd)
@@ -272,6 +272,8 @@ Por ahora la aplicación arranca sin servicios externos y no tiene endpoints: cu
 docker build -t ticket-sales .
 docker run --rm -p 8080:8080 ticket-sales
 ```
+
+Esta versión mínima ya está desplegada en Render, declarada en [`render.yaml`](render.yaml): [comprobar que responde](https://ticket-sales-1e8l.onrender.com/actuator/health/liveness). Si lleva 15 minutos sin tráfico, la primera petición tarda cerca de un minuto mientras el servicio despierta. Aún no se conecta a base de datos, cache, mensajería ni Keycloak.
 
 Las instrucciones completas (local y nube) se escribirán en T24, cuando existan `docker-compose.yml` (T02), el perfil `local` y el despliegue (T26).
 
